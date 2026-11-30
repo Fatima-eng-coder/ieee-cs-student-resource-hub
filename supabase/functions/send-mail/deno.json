@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2",
+    "qrcode": "npm:qrcode@1.5.4",
+    "@types/qrcode": "npm:@types/qrcode@1.5.6"
+  },
+  "nodeModulesDir": "none",
+  "lock": false
+}

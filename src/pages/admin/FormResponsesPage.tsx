@@ -1,12 +1,30 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Download, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Download, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import AdminTopbar from '@/components/admin/AdminTopbar';
 import AdminTable, { type AdminTableColumn } from '@/components/admin/AdminTable';
+import Lightbox, { type LightboxImage } from '@/components/ui/Lightbox';
+import { resolveRoleSources, type RoleSource } from '@/components/admin/forms/personRoles';
+import { formatTicketCode } from '@/config/site';
 import { adminAuthService } from '@/services/adminAuthService';
-import { formsService, subscribeFormResponsesChanged } from '@/services/formsService';
+import {
+  attachmentPathFromUrl,
+  formsService,
+  isFormUploadUrl,
+  subscribeFormResponsesChanged,
+} from '@/services/formsService';
+import { TICKET_STATUS_LABEL, countTickets, ticketsService } from '@/services/ticketsService';
 import { csvFilename, downloadCsv, toCsv, type CsvColumn } from '@/utils/csv';
-import type { FormAnswer, FormCapacity, FormDef, FormFieldType, FormResponse } from '@/types';
+import {
+  CONTENT_MANAGER_ROLE_NAMES,
+  type FormAnswer,
+  type FormCapacity,
+  type FormDef,
+  type FormFieldType,
+  type FormResponse,
+  type Ticket,
+  type TicketStatus,
+} from '@/types';
 
 /**
  * One collected answer set, flattened into a table column.
@@ -103,11 +121,54 @@ const isHttpUrl = (text: string) => /^https?:\/\//i.test(text);
 const attachmentLabel = (url: string) => {
   try {
     const name = decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '');
-    return name.replace(/^\d{10,}-/, '') || url;
+    // Older uploads were prefixed with a timestamp, current ones with a random uuid; neither is
+    // part of the name the student chose.
+    return name.replace(/^(\d{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-/i, '') || url;
   } catch {
     return url;
   }
 };
+
+const PHOTO_PATH = /\.(png|jpe?g|webp)$/i;
+
+/**
+ * The URL to draw as a photo, or null when the answer must stay a link.
+ *
+ * Only a file this application stored for a form is ever drawn. submit_form_response() checks
+ * where an upload came from, but a response can still be inserted straight into the table, and
+ * older responses were never checked at all, so an answer is whatever its submitter sent. An
+ * <img> pointed at any other address would load a stranger's server from an admin's browser
+ * every time this table is opened, and show whatever that server chose to return. Image
+ * questions only accept pictures; a file question accepts PDFs as well, so there the extension
+ * decides, as it does for a question that has since been removed and no longer has a type.
+ */
+function photoUrl(type: FormFieldType | undefined, value: FormAnswer | undefined): string | null {
+  if (!isFormUploadUrl(value)) return null;
+  const path = (attachmentPathFromUrl(value)?.path ?? '').replace(/[?#].*$/, '');
+  if (type === 'image') return /\.pdf$/i.test(path) ? null : value;
+  return PHOTO_PATH.test(path) ? value : null;
+}
+
+const TICKET_PILL: Record<TicketStatus, string> = {
+  pending: 'bg-slate-100 text-slate-600',
+  present: 'bg-emerald-50 text-emerald-700',
+  absent: 'bg-amber-50 text-amber-700',
+  cancelled: 'bg-rose-50 text-rose-600',
+};
+
+function TicketStatusPill({ status }: { status: TicketStatus }) {
+  return (
+    <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${TICKET_PILL[status]}`}>
+      {TICKET_STATUS_LABEL[status]}
+    </span>
+  );
+}
+
+/** Who a response belongs to, as far as it says. */
+interface Respondent {
+  name: string;
+  email: string;
+}
 
 const quoteList = (labels: string[]) => labels.map((label) => `“${label}”`).join(', ');
 
@@ -146,6 +207,15 @@ export default function FormResponsesPage() {
   // put a failure on screen before the request had left.
   const [capacityRead, setCapacityRead] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  // Tickets are kept with the form they were read for, so moving to another form's responses
+  // never shows the previous form's tickets against the new rows while the read is in flight.
+  const [ticketState, setTicketState] = useState<{ formId: string; rows: Ticket[] } | null>(null);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [ticketsToken, setTicketsToken] = useState(0);
+  // Index into the photo set, or null while the viewer is closed.
+  const [photoIndex, setPhotoIndex] = useState<number | null>(null);
+  // Stable, because the viewer re-runs its focus and scroll-lock effect whenever this changes.
+  const closePhoto = useCallback(() => setPhotoIndex(null), []);
 
   useEffect(() => {
     if (!canManage) {
@@ -209,7 +279,97 @@ export default function FormResponsesPage() {
     return subscribeFormResponsesChanged(id, () => setReloadToken((token) => token + 1));
   }, [id, canManage]);
 
+  // Keyed on the loaded form rather than the route id: a route id that names no form would be
+  // sent to a uuid column and come back as an error about tickets on a page about nothing.
+  const formId = form?.id ?? null;
+
+  // Read on every refresh of the responses as well as on its own signal. A new registration and
+  // its ticket are written in the same transaction, so re-reading both on the response's signal
+  // keeps a new row from appearing with "No ticket" beside it until the next ticket event.
+  useEffect(() => {
+    if (!canManage || !formId) return;
+    let cancelled = false;
+
+    ticketsService
+      .listForForm(formId)
+      .then((rows) => {
+        if (cancelled) return;
+        setTicketState({ formId, rows });
+        setTicketsError(null);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setTicketsError(err instanceof Error ? err.message : 'Tickets could not be loaded.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canManage, formId, reloadToken, ticketsToken]);
+
+  // Check-ins at the door change tickets without touching a response, so they have their own feed.
+  useEffect(() => {
+    if (!canManage || !formId) return;
+    return ticketsService.subscribe(formId, () => setTicketsToken((token) => token + 1));
+  }, [canManage, formId]);
+
+  const tickets = ticketState && ticketState.formId === formId ? ticketState.rows : null;
+  // A form that stopped issuing tickets still has the ones it gave out, and they still get people
+  // in at the door, so the column stays for as long as there are any.
+  const showTickets = Boolean(form?.issueTickets) || (tickets?.length ?? 0) > 0;
+
+  const ticketsByResponse = useMemo(() => {
+    const map = new Map<string, Ticket>();
+    for (const ticket of tickets ?? []) if (ticket.responseId) map.set(ticket.responseId, ticket);
+    return map;
+  }, [tickets]);
+
   const columns = useMemo(() => buildColumns(form, responses ?? []), [form, responses]);
+
+  const roleSources = useMemo(() => resolveRoleSources(form?.pages ?? []), [form]);
+
+  // Named the way the ticket names them: the ticket's own copy first, since an admin may have
+  // corrected it, then the answers the database reads for a ticket, then the signed-in email.
+  const respondents = useMemo(() => {
+    const map = new Map<string, Respondent>();
+    for (const response of responses ?? []) {
+      const ticket = ticketsByResponse.get(response.id);
+      const answerFor = (source: RoleSource | null) =>
+        source ? answerText(response.answers[source.field.id]).trim() : '';
+      map.set(response.id, {
+        name: ticket?.attendeeName.trim() || answerFor(roleSources.name),
+        email: ticket?.attendeeEmail.trim() || answerFor(roleSources.email) || response.studentEmail?.trim() || '',
+      });
+    }
+    return map;
+  }, [responses, ticketsByResponse, roleSources]);
+
+  // Every photo in this form's responses, not just the ones on the current page of the table, so
+  // the viewer can step through the whole set: newest response first, as the table starts out.
+  const photos = useMemo(() => {
+    const found: { key: string; url: string; who: string; question: string; fieldId: string }[] = [];
+    for (const response of responses ?? []) {
+      const person = respondents.get(response.id);
+      const who = [person?.name, person?.email].filter(Boolean).join(' · ');
+      for (const column of columns) {
+        const url = photoUrl(column.type, response.answers[column.fieldId]);
+        if (url) found.push({ key: `${response.id}:${column.fieldId}`, url, who, question: column.label, fieldId: column.fieldId });
+      }
+    }
+
+    // The question is only worth naming when there is more than one photo question to confuse.
+    const severalQuestions = new Set(found.map((photo) => photo.fieldId)).size > 1;
+    const images: LightboxImage[] = [];
+    const indexByKey = new Map<string, number>();
+    for (const photo of found) {
+      indexByKey.set(photo.key, images.length);
+      images.push({
+        id: photo.key,
+        url: photo.url,
+        caption: severalQuestions ? [photo.who, photo.question].filter(Boolean).join(' · ') : photo.who || undefined,
+      });
+    }
+    return { images, indexByKey };
+  }, [responses, respondents, columns]);
 
   const tableColumns = useMemo<AdminTableColumn<FormResponse>[]>(
     () => [
@@ -232,19 +392,77 @@ export default function FormResponsesPage() {
           <span className="whitespace-nowrap text-slate-500">{formatDateTime(response.submittedAt)}</span>
         ),
       },
+      ...(showTickets
+        ? [
+            {
+              key: '__ticket',
+              header: 'Ticket',
+              sortValue: (response: FormResponse) => {
+                const ticket = ticketsByResponse.get(response.id);
+                return ticket ? `${TICKET_STATUS_LABEL[ticket.status]} ${ticket.code}` : '';
+              },
+              render: (response: FormResponse) => {
+                if (!tickets) return <span className="text-slate-300">…</span>;
+                const ticket = ticketsByResponse.get(response.id);
+                if (!ticket) return <span className="whitespace-nowrap text-xs text-slate-400">No ticket</span>;
+                return (
+                  <Link
+                    to={`/portal/tickets?form=${formId}`}
+                    title="Open this form’s tickets"
+                    className="group inline-flex items-center gap-2 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/40"
+                  >
+                    <span className="whitespace-nowrap font-mono text-xs font-semibold text-slate-800 transition group-hover:text-ieee-orange">
+                      {formatTicketCode(ticket.code)}
+                    </span>
+                    <TicketStatusPill status={ticket.status} />
+                  </Link>
+                );
+              },
+            },
+          ]
+        : []),
       ...columns.map((column) => ({
         key: column.fieldId,
         header: column.label,
         sortValue: (response: FormResponse) => answerText(response.answers[column.fieldId]),
         render: (response: FormResponse) => {
-          const text = answerText(response.answers[column.fieldId]);
+          const value = response.answers[column.fieldId];
+          const text = answerText(value);
           if (!text) return <span className="text-slate-300">—</span>;
 
-          if (column.type === 'image' && isHttpUrl(text)) {
+          const url = photoUrl(column.type, value);
+          if (url) {
+            const index = photos.indexByKey.get(`${response.id}:${column.fieldId}`);
+            const person = respondents.get(response.id);
+            const who = person?.name || person?.email;
             return (
-              <a href={text} target="_blank" rel="noreferrer" title={text}>
-                <img src={text} alt="Response" className="h-10 w-10 rounded-lg border border-black/5 object-cover" />
-              </a>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (index !== undefined) setPhotoIndex(index);
+                  }}
+                  aria-label={who ? `View the photo from ${who}` : 'View this photo'}
+                  className="shrink-0 rounded-xl transition hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange focus-visible:ring-offset-2"
+                >
+                  <img
+                    src={url}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="h-12 w-12 rounded-xl border border-black/5 bg-slate-100 object-cover"
+                  />
+                </button>
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded text-[11px] font-semibold text-ieee-orange hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/40"
+                >
+                  Open original <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </div>
             );
           }
 
@@ -257,7 +475,7 @@ export default function FormResponsesPage() {
                 title={text}
                 className="block max-w-[18rem] truncate font-medium text-ieee-orange hover:underline"
               >
-                {column.type === 'file' ? attachmentLabel(text) : text}
+                {isFormUploadUrl(text) ? attachmentLabel(text) : text}
               </a>
             );
           }
@@ -270,13 +488,35 @@ export default function FormResponsesPage() {
         },
       })),
     ],
-    [columns],
+    [columns, showTickets, tickets, ticketsByResponse, formId, photos, respondents],
   );
 
   const csvColumns = useMemo<CsvColumn<FormResponse>[]>(
     () => [
       { key: 'studentEmail', header: 'Submitted by', value: (response) => response.studentEmail || 'Anonymous' },
       { key: 'submittedAt', header: 'Submitted', value: (response) => csvDateTime(response.submittedAt) },
+      // Only once the tickets are actually read: an export taken before then would otherwise
+      // show every registration as having no ticket.
+      ...(showTickets && tickets
+        ? [
+            {
+              key: 'ticketCode',
+              header: 'Ticket code',
+              value: (response: FormResponse) => {
+                const ticket = ticketsByResponse.get(response.id);
+                return ticket ? formatTicketCode(ticket.code) : '';
+              },
+            },
+            {
+              key: 'ticketStatus',
+              header: 'Ticket status',
+              value: (response: FormResponse) => {
+                const ticket = ticketsByResponse.get(response.id);
+                return ticket ? TICKET_STATUS_LABEL[ticket.status] : '';
+              },
+            },
+          ]
+        : []),
       ...columns.map((column) => ({
         key: column.fieldId,
         header: column.label,
@@ -285,7 +525,7 @@ export default function FormResponsesPage() {
         value: (response: FormResponse) => response.answers[column.fieldId] ?? '',
       })),
     ],
-    [columns],
+    [columns, showTickets, tickets, ticketsByResponse],
   );
 
   const handleDownloadCsv = () => {
@@ -316,6 +556,14 @@ export default function FormResponsesPage() {
   // waiting for.
   const canExport = Boolean(responses?.length);
 
+  const ticketCounts = tickets ? countTickets(tickets) : null;
+  // Tickets are issued by a trigger on new responses, so everything that came in before the
+  // switch was turned on has none until someone issues them from the Tickets page.
+  const withoutTicket =
+    form?.issueTickets && tickets && responses
+      ? responses.filter((response) => !ticketsByResponse.has(response.id)).length
+      : 0;
+
   if (!canManage) {
     return (
       <div>
@@ -327,8 +575,8 @@ export default function FormResponsesPage() {
             </span>
             <h3 className="font-display text-base font-bold text-slate-700">You do not have access</h3>
             <p className="mt-1 max-w-md text-sm text-slate-500">
-              Form responses carry what students wrote about themselves, so only the webmaster, chairperson, vice
-              chairperson and general secretary can open them.
+              Form responses carry what students wrote about themselves, so only {CONTENT_MANAGER_ROLE_NAMES} can open
+              them.
             </p>
           </div>
         </div>
@@ -439,6 +687,30 @@ export default function FormResponsesPage() {
           </div>
         )}
 
+        {/* Only spoken about on a form that issues tickets: on any other, a failed read most
+            likely means there is nothing to read, and the page has no ticket column to explain. */}
+        {ticketsError && (form.issueTickets || tickets !== null) && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+            {ticketsError}{' '}
+            {tickets
+              ? 'The Ticket column below is from the last successful read.'
+              : 'The Ticket column fills in once they can be read.'}
+          </div>
+        )}
+
+        {withoutTicket > 0 && (
+          <div className="mb-4 rounded-xl border border-black/5 bg-white px-4 py-3 text-sm text-slate-600 shadow-[0_8px_30px_rgba(10,10,12,0.06)]">
+            {withoutTicket === 1 ? 'One response has' : `${withoutTicket} responses have`} no ticket yet, most likely
+            because {withoutTicket === 1 ? 'it' : 'they'} came in before tickets were switched on.{' '}
+            <Link
+              to={`/portal/tickets?form=${form.id}`}
+              className="rounded font-semibold text-ieee-orange hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/40"
+            >
+              Issue them from the Tickets page
+            </Link>
+          </div>
+        )}
+
         <div className="mb-4 flex flex-wrap items-center gap-x-8 gap-y-3 rounded-2xl border border-black/5 bg-white px-4 py-3.5 shadow-[0_8px_30px_rgba(10,10,12,0.06)]">
           <StatBlock label="Responses">
             {shownCount === null ? (
@@ -477,6 +749,18 @@ export default function FormResponsesPage() {
               <span className="ml-2 text-xs font-medium text-slate-400">{availability.detail}</span>
             )}
           </StatBlock>
+          {showTickets && ticketCounts && (
+            <StatBlock label="Checked in">
+              <Link
+                to={`/portal/tickets?form=${form.id}`}
+                className="rounded transition hover:text-ieee-orange focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/40"
+              >
+                {ticketCounts.present}
+                <span className="text-slate-400"> / {ticketCounts.total}</span>
+                <span className="sr-only"> tickets checked in. Open this form’s tickets.</span>
+              </Link>
+            </StatBlock>
+          )}
 
           <button
             onClick={() => setReloadToken((token) => token + 1)}
@@ -559,17 +843,22 @@ export default function FormResponsesPage() {
             rows={responses}
             rowKey={(response) => response.id}
             pageSize={10}
-            searchable={(response) =>
-              [
+            searchable={(response) => {
+              const ticket = ticketsByResponse.get(response.id);
+              return [
                 response.studentEmail ?? 'Anonymous',
+                // Both spellings of the code, so it is found however it was read out or typed.
+                ...(ticket ? [ticket.code, formatTicketCode(ticket.code), TICKET_STATUS_LABEL[ticket.status]] : []),
                 ...columns.map((column) => answerText(response.answers[column.fieldId])),
-              ].join(' ')
-            }
+              ].join(' ');
+            }}
             emptyTitle="No responses yet"
             emptyMessage="Answers appear here as soon as students submit this form."
           />
         )}
       </div>
+
+      <Lightbox images={photos.images} index={photoIndex} onClose={closePhoto} onIndexChange={setPhotoIndex} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import { FORM_FIELD_FORMATS, type FormFieldFormat } from '@/utils/formFormats';
+import { compressImageForUpload } from '@/utils/image';
 import { announcementsService, type AnnouncementFormLink } from '@/services/announcementsService';
 import { eventsService, type EventFormLink } from '@/services/eventsService';
 import type {
@@ -8,10 +9,12 @@ import type {
   FormDef,
   FormField,
   FormFieldOption,
+  FormFieldRole,
   FormFieldType,
   FormPage,
   FormResponse,
   FormStatus,
+  FormSubmitResult,
 } from '@/types';
 
 /**
@@ -22,7 +25,7 @@ import type {
  */
 
 const formColumns =
-  'id,title,description,status,opens_at,closes_at,max_responses,show_remaining,is_default,created_by,created_at,updated_at';
+  'id,title,description,status,opens_at,closes_at,max_responses,show_remaining,is_default,created_by,created_at,updated_at,confirmation_email,confirmation_template_id,issue_tickets,ticket_template_id';
 const pageColumns = 'id,form_id,title,description,sort_order';
 /**
  * Types whose answer is a typed string, and therefore the only ones a format can police.
@@ -32,7 +35,9 @@ const pageColumns = 'id,form_id,title,description,sort_order';
 const FORMATTABLE_TYPES = new Set<FormFieldType>(['short-text', 'long-text', 'email', 'number']);
 
 const fieldColumns =
-  'id,form_id,page_id,label,help_text,placeholder,field_type,required,format,options,sort_order';
+  'id,form_id,page_id,label,help_text,placeholder,field_type,required,format,role,options,sort_order';
+
+const FIELD_ROLES: FormFieldRole[] = ['none', 'name', 'email', 'photo'];
 const responseColumns = 'id,form_id,submitted_by,student_email,answers,field_labels,created_at';
 
 /** PostgREST caps how many rows one request returns, so a busy form is read a page at a time. */
@@ -67,6 +72,11 @@ interface FormRow {
   created_by: string | null;
   created_at: string;
   updated_at: string | null;
+  // Added by 20261201003000; optional so a row from before it still maps.
+  confirmation_email?: boolean | null;
+  confirmation_template_id?: string | null;
+  issue_tickets?: boolean | null;
+  ticket_template_id?: string | null;
 }
 
 interface FormPageRow {
@@ -87,6 +97,8 @@ interface FormFieldRow {
   // Optional and nullable because it was added by a later migration (20260907002000); a
   // response from a deployment that predates it has no key here rather than 'none' in it.
   format?: string | null;
+  // Added by 20261201003000.
+  role?: string | null;
   field_type: DbFieldType;
   required: boolean;
   options: unknown;
@@ -182,6 +194,7 @@ const toFormField = (row: FormFieldRow): FormField => {
       ? (row.format as FormFieldFormat)
       : 'none',
     options: optionFieldTypes.has(type) ? toOptions(row.options) : undefined,
+    role: FIELD_ROLES.includes(row.role as FormFieldRole) ? (row.role as FormFieldRole) : 'none',
   };
 };
 
@@ -217,6 +230,10 @@ const toFormDef = (row: FormRow, pageRows: FormPageRow[], fieldRows: FormFieldRo
     maxResponses: row.max_responses,
     showRemaining: row.show_remaining ?? undefined,
     createdBy: row.created_by,
+    confirmationEmail: Boolean(row.confirmation_email),
+    confirmationTemplateId: row.confirmation_template_id ?? null,
+    issueTickets: Boolean(row.issue_tickets),
+    ticketTemplateId: row.ticket_template_id ?? null,
   };
 };
 
@@ -448,6 +465,7 @@ function buildRows(formId: string, pages: FormPage[]) {
         // Dropped on write so the builder and the table agree about what is in force.
         format: FORMATTABLE_TYPES.has(field.type) ? (field.format ?? 'none') : 'none',
         options: hasOptions ? (field.options ?? []).map((o) => ({ id: o.id, label: o.label })) : [],
+        role: field.role && FIELD_ROLES.includes(field.role) ? field.role : 'none',
         sort_order: fieldIndex,
       });
     });
@@ -513,6 +531,10 @@ export interface CreateFormInput {
   closesAt?: string | null;
   maxResponses?: number | null;
   showRemaining?: boolean;
+  confirmationEmail?: boolean;
+  confirmationTemplateId?: string | null;
+  issueTickets?: boolean;
+  ticketTemplateId?: string | null;
 }
 
 /** The admin toggle predates the draft state; its "disabled" means closed. */
@@ -572,20 +594,29 @@ export function subscribeFormResponsesChanged(formId: string, callback: () => vo
 // ---------------------------------------------------------------------------------------
 
 /**
- * Where a form's uploaded files go. The prefix is load-bearing: the storage policy added in
- * 20260907003000 admits an anonymous writer ONLY under this first path segment.
+ * Where a form's uploaded files go: a bucket of their own, in a folder per form.
+ *
+ * They used to live under event-images/form-uploads/, where the bucket's public SELECT policies
+ * let anyone list every applicant's photo. The form-uploads bucket (20261201002000) can only be
+ * listed by content managers, accepts uploads only into the folder of a form that is open, and
+ * every file name carries a random part, so a file's URL is the only way to it.
  */
-const FORM_UPLOAD_BUCKET = 'event-images';
-const FORM_UPLOAD_PREFIX = 'form-uploads';
+const FORM_UPLOAD_BUCKET = 'form-uploads';
+/** Answers written before the move still point here, and must still be recognised. */
+const LEGACY_UPLOAD_BUCKET = 'event-images';
+const LEGACY_UPLOAD_PREFIX = 'form-uploads';
 
 /** The bucket's own allowlist. Anything else answers 415 before RLS is consulted. */
 const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
-const ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 
 /** Only these two question types carry a file, and the image one is narrowed to pictures. */
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
-/** Slugified and time-prefixed, so two students uploading "scan.pdf" do not collide. */
+/**
+ * Slugified and prefixed with a random id: two students uploading "scan.pdf" never collide, and
+ * nobody can arrive at another applicant's file by guessing its name.
+ */
 function safeFileName(file: File): string {
   const dot = file.name.lastIndexOf('.');
   const stem = (dot > 0 ? file.name.slice(0, dot) : file.name)
@@ -594,7 +625,7 @@ function safeFileName(file: File): string {
     .replace(/^-|-$/g, '')
     .slice(0, 50);
   const ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '') : '';
-  return `${Date.now()}-${stem || 'file'}${ext ? `.${ext}` : ''}`;
+  return `${crypto.randomUUID()}-${stem || 'file'}${ext ? `.${ext}` : ''}`;
 }
 
 function assertAttachment(file: File, imagesOnly: boolean): void {
@@ -607,7 +638,7 @@ function assertAttachment(file: File, imagesOnly: boolean): void {
     );
   }
   if (file.size > ATTACHMENT_MAX_BYTES) {
-    throw new Error('That file is larger than 5 MB. Please pick a smaller one.');
+    throw new Error('That file is larger than 10 MB. Please pick a smaller one.');
   }
 }
 
@@ -622,12 +653,21 @@ function assertAttachment(file: File, imagesOnly: boolean): void {
  * recoverable from it, which is what this does. The bucket is public, so the URL needs no
  * signing and does not expire.
  */
-export function attachmentPathFromUrl(url: string): string | null {
-  const marker = `/storage/v1/object/public/${FORM_UPLOAD_BUCKET}/`;
-  const at = url.indexOf(marker);
-  if (at === -1) return null;
-  const path = url.slice(at + marker.length);
-  return path.startsWith(`${FORM_UPLOAD_PREFIX}/`) ? path : null;
+export function attachmentPathFromUrl(url: string): { bucket: string; path: string } | null {
+  const current = `/storage/v1/object/public/${FORM_UPLOAD_BUCKET}/`;
+  const at = url.indexOf(current);
+  if (at !== -1) return { bucket: FORM_UPLOAD_BUCKET, path: url.slice(at + current.length) };
+
+  const legacy = `/storage/v1/object/public/${LEGACY_UPLOAD_BUCKET}/`;
+  const legacyAt = url.indexOf(legacy);
+  if (legacyAt === -1) return null;
+  const path = url.slice(legacyAt + legacy.length);
+  return path.startsWith(`${LEGACY_UPLOAD_PREFIX}/`) ? { bucket: LEGACY_UPLOAD_BUCKET, path } : null;
+}
+
+/** Whether an answer is a file this application stored for a form (either bucket). */
+export function isFormUploadUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https:\/\//.test(value) && attachmentPathFromUrl(value) !== null;
 }
 
 export const formsService = {
@@ -645,13 +685,16 @@ export const formsService = {
    * grants the uploader none.
    */
   async uploadAttachment(file: File, formId: string, imagesOnly: boolean): Promise<string> {
-    assertAttachment(file, imagesOnly);
+    // Photos are shrunk first: a phone picture is routinely larger than the upload limit, and the
+    // photo step is the one a candidate cannot get past any other way.
+    const prepared = IMAGE_TYPES.includes(file.type) ? await compressImageForUpload(file) : file;
+    assertAttachment(prepared, imagesOnly);
     await refreshAuthSessionIfSignedIn();
 
-    const path = `${FORM_UPLOAD_PREFIX}/${formId}/${safeFileName(file)}`;
+    const path = `${formId}/${safeFileName(prepared)}`;
     const { error } = await supabase.storage
       .from(FORM_UPLOAD_BUCKET)
-      .upload(path, file, { cacheControl: '3600', upsert: false });
+      .upload(path, prepared, { cacheControl: '3600', upsert: false, contentType: prepared.type });
 
     if (error) {
       const lower = (error.message ?? '').toLowerCase();
@@ -659,7 +702,7 @@ export const formsService = {
         throw new Error('That file type is not accepted. Please use a PDF, PNG, JPG or WebP.');
       }
       if (lower.includes('exceeded') || lower.includes('too large') || lower.includes('payload')) {
-        throw new Error('That file is larger than 5 MB. Please pick a smaller one.');
+        throw new Error('That file is larger than 10 MB. Please pick a smaller one.');
       }
       if (lower.includes('row-level security') || lower.includes('unauthorized') || lower.includes('denied')) {
         throw new Error('Attachments cannot be uploaded right now. Please tell the team.');
@@ -725,6 +768,10 @@ export const formsService = {
         max_responses: input.maxResponses ?? null,
         show_remaining: input.showRemaining ?? false,
         is_default: false,
+        confirmation_email: input.confirmationEmail ?? false,
+        confirmation_template_id: input.confirmationTemplateId ?? null,
+        issue_tickets: input.issueTickets ?? false,
+        ticket_template_id: input.ticketTemplateId ?? null,
         created_by: userData.user?.id ?? null,
       })
       .select(formColumns)
@@ -750,6 +797,10 @@ export const formsService = {
     if (patch.closesAt !== undefined) payload.closes_at = patch.closesAt;
     if (patch.maxResponses !== undefined) payload.max_responses = patch.maxResponses;
     if (patch.showRemaining !== undefined) payload.show_remaining = Boolean(patch.showRemaining);
+    if (patch.confirmationEmail !== undefined) payload.confirmation_email = Boolean(patch.confirmationEmail);
+    if (patch.confirmationTemplateId !== undefined) payload.confirmation_template_id = patch.confirmationTemplateId;
+    if (patch.issueTickets !== undefined) payload.issue_tickets = Boolean(patch.issueTickets);
+    if (patch.ticketTemplateId !== undefined) payload.ticket_template_id = patch.ticketTemplateId;
 
     if (Object.keys(payload).length > 0) {
       payload.updated_at = new Date().toISOString();
@@ -902,46 +953,59 @@ export const formsService = {
   },
 
   /**
-   * `displayName` is accepted for older call sites but never stored: submitted_by
-   * comes from the session and student_email is stamped by the database.
+   * Stores a response through submit_form_response() and returns what the server made for it.
+   *
+   * Not a plain insert. Nobody filling in a form can read form_responses -- anon has INSERT only
+   * -- so a plain insert can never tell the person what the server just created for them: their
+   * ticket. The function stores the row through exactly the same triggers (open window, seat
+   * limit, answer formats, the student email stamp), additionally insists on required answers and
+   * on uploads coming from this form's own folder, and hands back the response id, the ticket code
+   * if the form issues tickets, and whether a confirmation email was queued.
+   *
+   * `displayName` is accepted for older call sites but never stored: submitted_by comes from the
+   * session and student_email is stamped by the database.
    */
   async submitResponse(
     formId: string,
     answers: Record<string, FormAnswer>,
     fieldLabels: Record<string, string>,
     _displayName?: string
-  ): Promise<void> {
+  ): Promise<FormSubmitResult> {
     await refreshAuthSessionIfSignedIn();
-    const { data: userData } = await supabase.auth.getUser();
 
-    /*
-     * No .select() on the way out, and that is the whole point of this shape.
-     *
-     * Chaining one makes PostgREST issue INSERT ... RETURNING, which needs SELECT on
-     * public.form_responses. Nobody filling in a form has it:
-     *
-     *   anon           GRANT INSERT only                       (20260901000200_forms.sql:500)
-     *   authenticated  has the grant, but the only SELECT policy on the table is
-     *                  "Content managers can read form responses"
-     *
-     * So the row was written and then the read of it back was refused, and the student was
-     * told their submission had failed. Every registration through this page was broken for
-     * everyone except the four admin roles.
-     *
-     * Nothing needed the returned row: the caller awaits this for success or failure. A
-     * response is also the one thing in this schema deliberately never readable by the person
-     * who wrote it, so asking for it back was wrong in principle as well as in practice.
-     */
-    const { error } = await supabase.from('form_responses').insert({
-      form_id: formId,
-      submitted_by: userData.user?.id ?? null,
-      answers,
-      field_labels: fieldLabels,
+    const { data, error } = await supabase.rpc('submit_form_response', {
+      p_form_id: formId,
+      p_answers: answers,
+      p_field_labels: fieldLabels,
     });
 
-    if (error) throw new Error((await submissionBlockReason(formId)) ?? friendlyResponseError(error.message));
+    if (error) {
+      const message = error.message ?? '';
+      // The function's own refusals name the question; they are already in the student's words.
+      if (/^(Please answer|The answer to|The upload for)/.test(message)) throw new Error(message);
+      throw new Error((await submissionBlockReason(formId)) ?? friendlyResponseError(message));
+    }
 
     responseCounts.set(formId, (responseCounts.get(formId) ?? 0) + 1);
+
+    const result = (data ?? {}) as { response_id?: string; ticket_code?: string | null; confirmation?: string | null };
+    const submitted: FormSubmitResult = {
+      responseId: result.response_id ?? '',
+      ticketCode: result.ticket_code ?? null,
+      confirmation: result.confirmation === 'queued' || result.confirmation === 'skipped' ? result.confirmation : null,
+    };
+
+    // The confirmation email is delivered by the send-mail Edge Function. Started here and not
+    // awaited: the registration is already safely stored, and if this request never reaches the
+    // function (the tab closes, the function is not deployed yet) the email stays queued and an
+    // admin can send it from the portal's Mail page.
+    if (submitted.confirmation === 'queued' && submitted.responseId) {
+      void supabase.functions
+        .invoke('send-mail', { body: { action: 'confirmation', responseId: submitted.responseId } })
+        .catch(() => undefined);
+    }
+
+    return submitted;
   },
 };
 

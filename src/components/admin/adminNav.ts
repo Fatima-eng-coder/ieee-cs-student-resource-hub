@@ -42,6 +42,15 @@ export const adminNavGroups: AdminNavGroup[] = [
     ],
   },
   {
+    // Registration forms live under Content; these are what happens after someone registers.
+    title: 'Registration & Entry',
+    items: [
+      { label: 'Tickets', to: '/portal/tickets', icon: 'ticket' },
+      { label: 'Gate Verifiers', to: '/portal/verifiers', icon: 'scan' },
+      { label: 'Email', to: '/portal/mail', icon: 'mail' },
+    ],
+  },
+  {
     title: 'System',
     items: [
       { label: 'Inbox', to: '/portal/inbox', icon: 'mail' },

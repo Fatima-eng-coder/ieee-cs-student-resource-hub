@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, ArrowRight, Loader2, Check, AlertCircle, Ticket } from 'lucide-react';
-import type { FormCapacity, FormDef, FormAnswer } from '@/types';
+import { ArrowLeft, ArrowRight, Loader2, Check, AlertCircle, Ticket, CircleCheck, Mail } from 'lucide-react';
+import type { FormCapacity, FormDef, FormAnswer, FormField, FormFieldRole, FormSubmitResult } from '@/types';
 import { formsService } from '@/services/formsService';
 import { checkFormat, normaliseAnswer } from '@/utils/formFormats';
 import { useAuth } from '@/context/AuthContext';
@@ -12,11 +12,79 @@ import EmptyState from '@/components/ui/EmptyState';
 import SuccessState from '@/components/ui/SuccessState';
 import FormFieldInput from '@/components/forms/FormFieldInput';
 import RichText from '@/components/ui/RichText';
+import { formatTicketCode } from '@/config/site';
 
 function isEmpty(v: FormAnswer | undefined) {
   if (v == null) return true;
   if (Array.isArray(v)) return v.length === 0;
   return v.trim() === '';
+}
+
+/**
+ * The answer to the question marked with a role, as one line of text -- read the same way the
+ * database reads it when it writes the ticket and the confirmation email, so the name on the pass
+ * shown here is the name stored on the ticket.
+ */
+function answerForRole(form: FormDef, answers: Record<string, FormAnswer>, role: FormFieldRole): string {
+  for (const formPage of form.pages) {
+    for (const field of formPage.fields) {
+      if (field.role !== role) continue;
+      const value = answers[field.id];
+      return (Array.isArray(value) ? value.join(', ') : (value ?? '')).trim();
+    }
+  }
+  return '';
+}
+
+/** The question types a <label for> can name: one native control each. */
+const LABELLABLE_TYPES: FormField['type'][] = ['short-text', 'long-text', 'email', 'number', 'date', 'dropdown'];
+
+interface TicketProps {
+  code: string;
+  eventTitle: string;
+  attendeeName?: string | null;
+}
+
+/**
+ * Shown in place of the ticket when its code could not be downloaded -- the registration went
+ * through on a signal that then dropped. The ticket itself is safely stored; the code and its link
+ * are all the person needs to reach it again, and neither needs the QR library.
+ */
+function TicketFallback({ code }: TicketProps) {
+  return (
+    <div className="mt-6 w-full rounded-2xl border border-black/5 bg-white p-5 text-center">
+      <p className="text-sm text-slate-600">
+        Your ticket is saved, but it could not be shown here. Your ticket code is:
+      </p>
+      <p className="mt-2 select-all font-mono text-xl font-semibold tracking-[0.14em] text-slate-900">
+        {formatTicketCode(code)}
+      </p>
+      <Link
+        to={`/t/${code}`}
+        className="mt-4 inline-flex items-center justify-center gap-2 rounded-xl bg-ieee-orange px-5 py-3 text-sm font-semibold text-white transition hover:bg-ieee-orange-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange focus-visible:ring-offset-2"
+      >
+        Open my ticket <ArrowRight className="h-4 w-4" aria-hidden="true" />
+      </Link>
+    </div>
+  );
+}
+
+/**
+ * The ticket block of the success screen, on its own chunk (see RegistrationTicket). A failed
+ * download resolves to the fallback rather than rejecting: a rejected lazy import is thrown to the
+ * router, which would replace "you're registered" with an application error.
+ */
+const loadRegistrationTicket = () =>
+  import('@/components/tickets/RegistrationTicket').catch(() => ({ default: TicketFallback }));
+const RegistrationTicket = lazy<ComponentType<TicketProps>>(loadRegistrationTicket);
+
+/** What the success screen needs once a response is in. */
+interface Submitted {
+  ticketCode: string | null;
+  confirmation: FormSubmitResult['confirmation'];
+  attendeeName: string;
+  /** Where the confirmation is going, as far as this page can tell; '' when it cannot. */
+  email: string;
 }
 
 const formatWhen = (iso: string) =>
@@ -64,7 +132,15 @@ export default function FormFillPage() {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [seatsUnknown, setSeatsUnknown] = useState(false);
-  const [done, setDone] = useState(false);
+  const [submitted, setSubmitted] = useState<Submitted | null>(null);
+  const done = submitted !== null;
+  /**
+   * The double-submit guard. `busy` cannot be it: state only changes on the next render, so two
+   * taps landing in the same frame -- a double-click, an impatient thumb on a slow phone -- both
+   * read busy as false and sent the registration twice: two responses, two seats, two tickets.
+   */
+  const submittingRef = useRef(false);
+  const successRef = useRef<HTMLDivElement>(null);
 
   const now = useNow(Boolean(form?.opensAt || form?.closesAt) && !done);
 
@@ -82,7 +158,7 @@ export default function FormFillPage() {
     setSeatsRead(false);
     setSeatsUnknown(false);
     setFailure(null);
-    setDone(false);
+    setSubmitted(null);
     setPage(0);
     setAnswers({});
     setErrors(new Map());
@@ -136,6 +212,23 @@ export default function FormFillPage() {
       alive = false;
     };
   }, [id, opensLater]);
+
+  /*
+   * The success screen replaces a form that may have been several screens tall, and the submit
+   * button was at the very bottom of it -- so without this the ticket appears above the top of
+   * the screen and the student sees only the footer.
+   */
+  useEffect(() => {
+    if (!done) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    successRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  }, [done]);
+
+  // Fetched while the form is being filled in, so the ticket appears the moment it is issued
+  // instead of after one more download over whatever signal the student has.
+  useEffect(() => {
+    if (form?.issueTickets) void loadRegistrationTicket();
+  }, [form?.issueTickets]);
 
   const fieldLabels = useMemo(() => {
     const map: Record<string, string> = {};
@@ -308,7 +401,9 @@ export default function FormFillPage() {
   const back = () => setPage((p) => Math.max(p - 1, 0));
 
   const submit = async () => {
+    if (submittingRef.current) return;
     if (!validatePage()) return;
+    submittingRef.current = true;
     setBusy(true);
     setFailure(null);
     try {
@@ -324,8 +419,16 @@ export default function FormFillPage() {
         }
       }
 
-      await formsService.submitResponse(form.id, canonical, fieldLabels, user?.name);
-      setDone(true);
+      const result = await formsService.submitResponse(form.id, canonical, fieldLabels, user?.name);
+      setSubmitted({
+        ticketCode: result.ticketCode,
+        confirmation: result.confirmation,
+        // No fallback to the account name: the ticket stores only the answer to the name
+        // question, and the pass shown here must match the one the ticket link opens later.
+        attendeeName: answerForRole(form, canonical, 'name'),
+        // The database falls back to the signed-in student's address the same way.
+        email: answerForRole(form, canonical, 'email') || user?.email || '',
+      });
     } catch (cause) {
       // Without this the button simply stopped spinning and the student was left staring at a
       // form they believed they had sent. A refused submission has to say so.
@@ -336,9 +439,15 @@ export default function FormFillPage() {
         .then(setCapacity)
         .catch(() => undefined);
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
+
+  const emailLine =
+    submitted?.confirmation === 'queued'
+      ? `A confirmation email is on its way${submitted.email ? ` to ${submitted.email}` : ''}.`
+      : '';
 
   return (
     <div className="relative">
@@ -356,16 +465,72 @@ export default function FormFillPage() {
       />
 
       <PageSection tone="cream" top width="narrow">
-        {done ? (
-          <SuccessState
-            title="Response submitted!"
-            description="Thanks — your response has been recorded. The IEEE CS team will see it."
-            action={
-              <Link to="/forms" className="rounded-lg bg-ieee-orange px-5 py-2.5 text-sm font-semibold text-white hover:bg-ieee-orange-dark">
-                Back to Forms
-              </Link>
-            }
-          />
+        {submitted?.ticketCode ? (
+          /* A form that issues tickets: the ticket itself is the confirmation, so it is shown
+             right here -- most people will screenshot this screen and never open the email. */
+          <motion.div
+            ref={successRef}
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="mx-auto flex w-full max-w-sm scroll-mt-24 flex-col items-center"
+          >
+            <div
+              role="status"
+              className="flex w-full items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-800"
+            >
+              <CircleCheck className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="font-semibold">You&rsquo;re registered!</p>
+                <p className="mt-0.5 text-sm text-emerald-700">
+                  This is your ticket. Show the QR code at the entrance to get in.
+                </p>
+              </div>
+            </div>
+
+            {emailLine && (
+              <p className="mt-3 flex w-full items-start gap-2 rounded-xl border border-black/5 bg-white px-4 py-2.5 text-sm text-slate-600">
+                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-ieee-orange" aria-hidden="true" />
+                <span className="min-w-0 break-words">
+                  {emailLine} It can take a few minutes, so check your spam folder too.
+                </span>
+              </p>
+            )}
+
+            <Suspense
+              fallback={
+                <div role="status" className="mt-6 w-full">
+                  <span className="sr-only">Loading your ticket…</span>
+                  <div aria-hidden="true" className="h-[34rem] w-full animate-pulse rounded-3xl bg-white" />
+                </div>
+              }
+            >
+              <RegistrationTicket
+                code={submitted.ticketCode}
+                eventTitle={form.title}
+                attendeeName={submitted.attendeeName}
+              />
+            </Suspense>
+
+            <Link
+              to="/forms"
+              className="mt-6 rounded-lg px-3 py-2 text-sm font-semibold text-slate-500 transition hover:text-ieee-orange focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange"
+            >
+              Back to Forms
+            </Link>
+          </motion.div>
+        ) : done ? (
+          <div ref={successRef} className="scroll-mt-24">
+            <SuccessState
+              title="Response submitted!"
+              description={`Thanks — your response has been recorded. The IEEE CS team will see it.${emailLine ? ` ${emailLine}` : ''}`}
+              action={
+                <Link to="/forms" className="rounded-lg bg-ieee-orange px-5 py-2.5 text-sm font-semibold text-white hover:bg-ieee-orange-dark">
+                  Back to Forms
+                </Link>
+              }
+            />
+          </div>
         ) : (
           <div className="rounded-3xl border border-black/5 bg-white p-6 shadow-[0_8px_30px_rgba(10,10,12,0.08)] sm:p-8">
             {form.description && (
@@ -463,35 +628,65 @@ export default function FormFillPage() {
                 )}
 
                 <div className={`flex flex-col gap-6 ${current.title || current.description ? 'mt-6' : ''}`}>
-                  {current.fields.map((field) => (
-                    <div key={field.id}>
-                      <label className="text-sm font-semibold text-slate-800">
-                        {field.label}
-                        {field.required && <span className="ml-0.5 text-ieee-orange">*</span>}
-                      </label>
-                      {field.description && (
-                        <RichText
-                          text={field.description}
-                          compact
-                          className="mb-2 mt-0.5 text-xs text-slate-500"
-                        />
-                      )}
-                      <div className={field.description ? '' : 'mt-2'}>
-                        <FormFieldInput
-                          field={field}
-                          value={answers[field.id]}
-                          onChange={set(field.id)}
-                          error={errors.has(field.id)}
-                          formId={form.id}
-                        />
+                  {current.fields.map((field) => {
+                    /*
+                     * The question text was a <label> pointing at nothing, so a screen reader
+                     * announced every box as an unnamed "edit text". Single inputs are now named
+                     * by <label for>; option groups and upload pickers, which a label cannot
+                     * name, point back at it with aria-labelledby. Help text and the error are
+                     * read with the control rather than having to be found separately.
+                     */
+                    const inputId = `q-${field.id}`;
+                    const labelId = `${inputId}-label`;
+                    const helpId = `${inputId}-help`;
+                    const errorId = `${inputId}-error`;
+                    const describedBy =
+                      [field.description ? helpId : '', errors.has(field.id) ? errorId : ''].filter(Boolean).join(' ') ||
+                      undefined;
+                    return (
+                      <div key={field.id}>
+                        <label
+                          id={labelId}
+                          htmlFor={LABELLABLE_TYPES.includes(field.type) ? inputId : undefined}
+                          className="text-sm font-semibold text-slate-800"
+                        >
+                          {field.label}
+                          {field.required && (
+                            <span className="ml-0.5 text-ieee-orange" aria-hidden="true">
+                              *
+                            </span>
+                          )}
+                          {field.required && <span className="sr-only"> (required)</span>}
+                        </label>
+                        {field.description && (
+                          <div id={helpId}>
+                            <RichText
+                              text={field.description}
+                              compact
+                              className="mb-2 mt-0.5 text-xs text-slate-500"
+                            />
+                          </div>
+                        )}
+                        <div className={field.description ? '' : 'mt-2'}>
+                          <FormFieldInput
+                            field={field}
+                            value={answers[field.id]}
+                            onChange={set(field.id)}
+                            error={errors.has(field.id)}
+                            formId={form.id}
+                            inputId={inputId}
+                            labelledBy={labelId}
+                            describedBy={describedBy}
+                          />
+                        </div>
+                        {errors.has(field.id) && (
+                          <p id={errorId} role="alert" className="mt-1.5 text-xs font-medium text-rose-600">
+                            {errors.get(field.id)}
+                          </p>
+                        )}
                       </div>
-                      {errors.has(field.id) && (
-                        <p role="alert" className="mt-1.5 text-xs font-medium text-rose-600">
-                          {errors.get(field.id)}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </motion.div>
             </AnimatePresence>

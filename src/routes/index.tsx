@@ -3,6 +3,15 @@ import { createBrowserRouter, Navigate } from 'react-router-dom';
 import PublicLayout from '@/components/layout/PublicLayout';
 import AdminLayout from '@/components/layout/AdminLayout';
 import RequireAdmin from '@/components/admin/RequireAdmin';
+import {
+  AdminMailPage,
+  AdminTicketsPage,
+  AdminVerifiersPage,
+  PortalLazy,
+  Standalone,
+  TicketPage,
+  VerifierPage,
+} from '@/routes/lazyPages';
 
 import HomePage from '@/pages/public/HomePage';
 import AboutPage from '@/pages/public/AboutPage';
@@ -126,6 +135,24 @@ export const router = createBrowserRouter([
     element: <LoginPage />,
   },
   {
+    // The security team's check-in page. Not linked from the site; managers hand out the link.
+    path: '/verifier',
+    element: (
+      <Standalone>
+        <VerifierPage />
+      </Standalone>
+    ),
+  },
+  {
+    // What a ticket's QR opens when scanned with an ordinary phone camera.
+    path: '/t/:code',
+    element: (
+      <Standalone>
+        <TicketPage />
+      </Standalone>
+    ),
+  },
+  {
     path: '/signup',
     element: <SignupPage />,
   },
@@ -169,6 +196,9 @@ export const router = createBrowserRouter([
       { path: 'footer', element: <AdminFooterPage /> },
       { path: 'users', element: <AdminUsersPage /> },
       { path: 'developers', element: <AdminDevelopersPage /> },
+      { path: 'tickets', element: <PortalLazy><AdminTicketsPage /></PortalLazy> },
+      { path: 'verifiers', element: <PortalLazy><AdminVerifiersPage /></PortalLazy> },
+      { path: 'mail', element: <PortalLazy><AdminMailPage /></PortalLazy> },
       { path: 'settings', element: <AdminSettingsPage /> },
     ],
   },
