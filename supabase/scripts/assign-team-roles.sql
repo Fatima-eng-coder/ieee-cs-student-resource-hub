@@ -34,9 +34,10 @@
 -- Replace every '...@example.com' with the address that person was invited on. Anything left
 -- as a placeholder simply matches nothing -- the report at the bottom tells you which.
 --
--- The four content-manager roles (chairperson, vice_chairperson, general_secretary, webmaster)
--- can manage every piece of site content AND read student personal data. The other three can
--- sign into the portal but cannot do either. Hand them out accordingly.
+-- The six content-manager roles (chairperson, vice_chairperson, general_secretary, webmaster,
+-- operations_manager, treasurer -- the last two since 20261201001000) can manage every piece of
+-- site content AND read student personal data. The other two can sign into the portal but cannot
+-- do either. Hand them out accordingly.
 
 BEGIN;
 
@@ -47,11 +48,11 @@ WITH team (email, role) AS (
     ('...@example.com', 'vice_chairperson'),   -- Wadeea Imran
     ('...@example.com', 'general_secretary'),  -- Hammad Khaliq
     ('...@example.com', 'webmaster'),          -- Shaharyar Zia
+    ('...@example.com', 'treasurer'),          -- Fatima Azaz
+    ('...@example.com', 'operations_manager'), -- Muhammad Ahsan
 
     -- Portal access without content management or access to student data.
-    ('...@example.com', 'treasurer'),          -- Fatima Azaz
-    ('...@example.com', 'graphic_designer'),   -- Areeba Sajjal
-    ('...@example.com', 'operations_manager')  -- Muhammad Ahsan
+    ('...@example.com', 'graphic_designer')    -- Areeba Sajjal
 
     -- Sir Muhammad Haris (faculty advisor) is deliberately absent: there is no faculty_advisor
     -- value in the role CHECK, so there is nothing to assign. He appears on the public

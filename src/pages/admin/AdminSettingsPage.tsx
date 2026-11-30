@@ -147,7 +147,7 @@ export default function AdminSettingsPage() {
                 <span>
                   {canManage
                     ? 'Your role can publish and edit site content, and can run storage cleanup.'
-                    : 'Your role can view the portal but not publish, edit or delete site content. Ask the chairperson, vice chairperson, general secretary or webmaster to make changes.'}
+                    : 'Your role can view the portal but not publish, edit or delete site content. Ask the web master, chairperson, vice chairperson, general secretary, operations manager or treasurer to make changes.'}
                 </span>
               </p>
               <p className="mt-3 text-sm text-slate-500">
