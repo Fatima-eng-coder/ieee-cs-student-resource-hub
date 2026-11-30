@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { BookOpen, CalendarClock, Download, FileText, Megaphone } from 'lucide-react';
+import { BookOpen, CalendarClock, Download, ExternalLink, FileText, Megaphone } from 'lucide-react';
 import EmptyDirectory, { type MeanwhileLink } from '@/components/layout/EmptyDirectory';
 import PageHero from '@/components/layout/PageHero';
 import PageSection from '@/components/layout/PageSection';
 import EmptyState from '@/components/ui/EmptyState';
-import DownloadButton from '@/components/ui/DownloadButton';
+import DownloadButton, { ViewFileButton } from '@/components/ui/DownloadButton';
 import { dateSheetsService, type AdminDateSheet } from '@/services/dateSheetsService';
 
 const meanwhile: MeanwhileLink[] = [
@@ -96,9 +96,6 @@ function groupByProgram(sheets: AdminDateSheet[]): [string, AdminDateSheet[]][] 
 
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
-
-const downloadName = (sheet: AdminDateSheet) =>
-  `${sheet.title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'date-sheet'}.pdf`;
 
 /**
  * Deliberately two pages in one.
@@ -212,13 +209,26 @@ export default function DateSheetsPage() {
                       </div>
                     </div>
 
-                    <DownloadButton
-                      url={sheet.fileUrl}
-                      filename={downloadName(sheet)}
-                      label="Download date sheet"
-                      icon={<Download aria-hidden="true" className="h-4 w-4" />}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-ieee-orange px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ieee-orange-dark"
-                    />
+                    {/* Side by side only from lg: in the two-column grid below that, a card is too
+                        narrow for both labels on one line, so the pair stacks. mt-auto keeps the
+                        buttons level across a row when one title wraps to two lines. */}
+                    <div className="mt-auto flex flex-col gap-2 lg:flex-row">
+                      <DownloadButton
+                        url={sheet.fileUrl}
+                        filename={sheet.title}
+                        fallbackName={`${sheet.program} semester ${sheet.semester} ${sheet.term} ${sheet.year} date sheet`}
+                        label="Download date sheet"
+                        subject={sheet.title}
+                        icon={<Download aria-hidden="true" className="h-4 w-4" />}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-transparent bg-ieee-orange px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ieee-orange-dark lg:flex-1"
+                      />
+                      <ViewFileButton
+                        url={sheet.fileUrl}
+                        subject={sheet.title}
+                        icon={<ExternalLink aria-hidden="true" className="h-4 w-4" />}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-black/10 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange"
+                      />
+                    </div>
                   </motion.div>
                 ))}
               </div>

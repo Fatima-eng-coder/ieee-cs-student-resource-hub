@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Download, FileCheck2, FileText, Loader2, Paperclip, Pencil, RotateCcw, SearchCheck, Trash2 } from 'lucide-react';
+import { Check, Download, ExternalLink, FileCheck2, FileText, Loader2, Paperclip, Pencil, RotateCcw, SearchCheck, Trash2 } from 'lucide-react';
 import AdminTopbar from '@/components/admin/AdminTopbar';
 import DuplicatePaperGroups from '@/components/admin/DuplicatePaperGroups';
 import AdminTable, { type AdminTableColumn } from '@/components/admin/AdminTable';
 import AdminEditDrawer from '@/components/admin/AdminEditDrawer';
 import { AdminField, AdminInput, AdminSelect } from '@/components/admin/AdminField';
 import ConfirmModal from '@/components/ui/ConfirmModal';
+import DownloadButton, { ViewFileButton } from '@/components/ui/DownloadButton';
 import EmptyState from '@/components/ui/EmptyState';
 import VerificationBadge from '@/components/ui/VerificationBadge';
 import CourseSearchSelect from '@/components/ui/CourseSearchSelect';
@@ -17,7 +18,7 @@ import {
   type MaterialChange,
 } from '@/services/papersService';
 import { useCourses } from '@/hooks/useCourses';
-import { getSafeDownloadAttribute, hasFile, isImage, isPdf } from '@/utils/files';
+import { hasFile, isImage, isPdf } from '@/utils/files';
 import type { Course } from '@/types';
 import type { Paper } from '@/types';
 
@@ -31,7 +32,19 @@ const actionBtn =
 const dangerBtn =
   'flex items-center gap-1 rounded-lg border border-black/5 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-rose-300 hover:text-rose-600';
 
+const fileBtn =
+  'flex items-center justify-center gap-2 rounded-xl border border-black/10 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange';
+
 const isPaper = (paper: Paper | null): paper is Paper => Boolean(paper);
+
+/*
+ * The same name the public paper page saves the file under, so a file downloaded here to check
+ * it matches the one a student would get, and is recognisable among a batch saved for review.
+ */
+const paperFileTitle = (paper: Paper) =>
+  paper.title.toLowerCase().includes(paper.courseName.trim().toLowerCase())
+    ? paper.title
+    : `${paper.courseName} ${paper.title}`;
 
 const emptyPaper = (course: Course): Paper => ({
   id: '',
@@ -523,18 +536,17 @@ export default function AdminPapersPage() {
               <FilePreview paper={viewing} />
             </div>
             {hasFile(viewing.fileUrl) && (
-              <a
-                href={viewing.fileUrl.trim()}
-                download={getSafeDownloadAttribute(
-                  viewing.fileUrl,
-                  `${viewing.courseName}-${viewing.examType}-${viewing.year}`,
-                )}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-center gap-2 rounded-xl border border-black/10 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:border-ieee-orange/40 hover:text-ieee-orange"
-              >
-                <Download className="h-4 w-4" /> Download file
-              </a>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <DownloadButton
+                  url={viewing.fileUrl}
+                  filename={paperFileTitle(viewing)}
+                  fallbackName={`${viewing.courseName} ${viewing.examType} ${viewing.session} ${viewing.year}`}
+                  label="Download file"
+                  icon={<Download className="h-4 w-4" />}
+                  className={fileBtn}
+                />
+                <ViewFileButton url={viewing.fileUrl} icon={<ExternalLink className="h-4 w-4" />} className={fileBtn} />
+              </div>
             )}
             <VerificationBadge status={viewing.verification} />
             {canManage && viewing.verification === 'verified' && (
