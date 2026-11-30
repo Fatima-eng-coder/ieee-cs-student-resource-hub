@@ -81,6 +81,9 @@ export const TICKET_STATUS_LABEL: Record<TicketStatus, string> = {
   cancelled: 'Cancelled',
 };
 
+const PAGE_SIZE = 1000;
+const BULK_CHUNK = 100;
+
 export interface ManualTicketInput {
   attendeeName: string;
   attendeeEmail: string;
@@ -89,16 +92,25 @@ export interface ManualTicketInput {
 }
 
 export const ticketsService = {
+  /** Every ticket of a form, read in pages: PostgREST returns at most 1000 rows per request. */
   async listForForm(formId: string): Promise<Ticket[]> {
-    const { data, error } = await supabase
-      .from('tickets')
-      .select(ticketColumns)
-      .eq('form_id', formId)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true });
+    const rows: TicketRow[] = [];
+    for (let page = 0; page < 50; page += 1) {
+      const from = page * PAGE_SIZE;
+      const { data, error } = await supabase
+        .from('tickets')
+        .select(ticketColumns)
+        .eq('form_id', formId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
 
-    if (error) throw friendlyError(error);
-    return ((data ?? []) as TicketRow[]).map(toTicket);
+      if (error) throw friendlyError(error);
+      const batch = (data ?? []) as TicketRow[];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+    }
+    return rows.map(toTicket);
   },
 
   /** Issues a ticket for every registration of the form that does not have one yet. */
@@ -151,20 +163,41 @@ export const ticketsService = {
    * Changes the status from the portal. Who made the change and when is stamped by the database
    * (private.stamp_ticket_status), never sent from here, so it cannot be claimed falsely.
    */
-  async setStatus(id: string, status: TicketStatus): Promise<Ticket> {
-    const { data, error } = await supabase.from('tickets').update({ status }).eq('id', id).select(ticketColumns).maybeSingle();
+  async setStatus(id: string, status: TicketStatus, from: TicketStatus): Promise<Ticket> {
+    // Only from the status the admin was looking at: a row shown out of date must not quietly
+    // restore a ticket somebody else cancelled meanwhile.
+    const { data, error } = await supabase
+      .from('tickets')
+      .update({ status })
+      .eq('id', id)
+      .eq('status', from)
+      .select(ticketColumns)
+      .maybeSingle();
     if (error) throw friendlyError(error);
-    // A refused UPDATE under RLS returns no row rather than an error.
+    // A refused UPDATE under RLS, or a status that moved on, returns no row rather than an error.
     if (!data) throw new Error(STALE_MESSAGE);
     return toTicket(data as TicketRow);
   },
 
-  async setStatusMany(ids: string[], status: TicketStatus): Promise<Ticket[]> {
+  /**
+   * Bulk status change. Never touches a cancelled ticket, whatever the page thought it was, and
+   * goes in chunks so a "select all" on a big event stays inside the gateway's URL limit.
+   */
+  async setStatusMany(ids: string[], status: Exclude<TicketStatus, 'cancelled'>): Promise<Ticket[]> {
     if (ids.length === 0) return [];
     await refreshAuthSession();
-    const { data, error } = await supabase.from('tickets').update({ status }).in('id', ids).select(ticketColumns);
-    if (error) throw friendlyError(error);
-    return ((data ?? []) as TicketRow[]).map(toTicket);
+    const out: Ticket[] = [];
+    for (let i = 0; i < ids.length; i += BULK_CHUNK) {
+      const { data, error } = await supabase
+        .from('tickets')
+        .update({ status })
+        .in('id', ids.slice(i, i + BULK_CHUNK))
+        .neq('status', 'cancelled')
+        .select(ticketColumns);
+      if (error) throw friendlyError(error);
+      out.push(...((data ?? []) as TicketRow[]).map(toTicket));
+    }
+    return out;
   },
 
   async remove(id: string): Promise<void> {

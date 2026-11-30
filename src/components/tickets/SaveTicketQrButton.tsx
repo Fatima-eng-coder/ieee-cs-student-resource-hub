@@ -56,7 +56,7 @@ export default function SaveTicketQrButton({ code, onDark = false, className = '
         ) : (
           <Download className="h-4 w-4" aria-hidden="true" />
         )}
-        {state === 'saved' ? 'Saved' : 'Save QR image'}
+        {state === 'saved' ? 'Download started' : 'Save QR image'}
       </button>
       <p
         aria-live="polite"
@@ -69,7 +69,7 @@ export default function SaveTicketQrButton({ code, onDark = false, className = '
         {state === 'failed'
           ? 'The image could not be saved here. Take a screenshot of your ticket instead.'
           : state === 'saved'
-            ? 'QR image saved to your downloads.'
+            ? 'The QR image is downloading. Look in your downloads or photos.'
             : ''}
       </p>
     </div>

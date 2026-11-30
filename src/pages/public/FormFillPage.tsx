@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentTyp
 import { Link, useParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, ArrowRight, Loader2, Check, AlertCircle, Ticket, CircleCheck, Mail } from 'lucide-react';
-import type { FormCapacity, FormDef, FormAnswer, FormField, FormFieldRole, FormSubmitResult } from '@/types';
+import type { FormCapacity, FormDef, FormAnswer, FormField, FormSubmitResult } from '@/types';
 import { formsService } from '@/services/formsService';
 import { checkFormat, normaliseAnswer } from '@/utils/formFormats';
 import { useAuth } from '@/context/AuthContext';
@@ -13,6 +13,7 @@ import SuccessState from '@/components/ui/SuccessState';
 import FormFieldInput from '@/components/forms/FormFieldInput';
 import RichText from '@/components/ui/RichText';
 import { formatTicketCode } from '@/config/site';
+import { resolveRoleSources, type RoleSource } from '@/components/admin/forms/personRoles';
 
 function isEmpty(v: FormAnswer | undefined) {
   if (v == null) return true;
@@ -20,21 +21,25 @@ function isEmpty(v: FormAnswer | undefined) {
   return v.trim() === '';
 }
 
-/**
- * The answer to the question marked with a role, as one line of text -- read the same way the
- * database reads it when it writes the ticket and the confirmation email, so the name on the pass
- * shown here is the name stored on the ticket.
- */
-function answerForRole(form: FormDef, answers: Record<string, FormAnswer>, role: FormFieldRole): string {
-  for (const formPage of form.pages) {
-    for (const field of formPage.fields) {
-      if (field.role !== role) continue;
-      const value = answers[field.id];
-      return (Array.isArray(value) ? value.join(', ') : (value ?? '')).trim();
-    }
-  }
-  return '';
+/** One answer as a line of text, the way the database reads it for a ticket. */
+function answerFrom(source: RoleSource | null, answers: Record<string, FormAnswer>): string {
+  const value = source ? answers[source.field.id] : undefined;
+  return (Array.isArray(value) ? value.join(', ') : (value ?? '')).trim();
 }
+
+/** private.clean_person_name(): letters, spaces, apostrophes and hyphens, at most 80 characters. */
+const cleanPersonName = (value: string) =>
+  value
+    .replace(/[^\p{L}\s'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+
+/** private.clean_email(): a plausible address, lower-cased, or nothing. */
+const cleanEmail = (value: string) => {
+  const email = value.trim().toLowerCase();
+  return /^[^@\s,;<>"]+@[^@\s,;<>"]+\.[a-z]{2,}$/.test(email) ? email : '';
+};
 
 /** The question types a <label for> can name: one native control each. */
 const LABELLABLE_TYPES: FormField['type'][] = ['short-text', 'long-text', 'email', 'number', 'date', 'dropdown'];
@@ -59,7 +64,10 @@ function TicketFallback({ code }: TicketProps) {
       <p className="mt-2 select-all font-mono text-xl font-semibold tracking-[0.14em] text-slate-900">
         {formatTicketCode(code)}
       </p>
+      {/* A full page load: this fallback is shown because a script chunk failed to load, usually a
+          new deploy, and a client-side route change would ask for another chunk of the old build. */}
       <Link
+        reloadDocument
         to={`/t/${code}`}
         className="mt-4 inline-flex items-center justify-center gap-2 rounded-xl bg-ieee-orange px-5 py-3 text-sm font-semibold text-white transition hover:bg-ieee-orange-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange focus-visible:ring-offset-2"
       >
@@ -140,6 +148,9 @@ export default function FormFillPage() {
    * read busy as false and sent the registration twice: two responses, two seats, two tickets.
    */
   const submittingRef = useRef(false);
+  /** Questions whose photo or file is still uploading; the answer is not in yet. */
+  const uploadingRef = useRef(new Set<string>());
+  const [uploadingCount, setUploadingCount] = useState(0);
   const successRef = useRef<HTMLDivElement>(null);
 
   const now = useNow(Boolean(form?.opensAt || form?.closesAt) && !done);
@@ -162,6 +173,8 @@ export default function FormFillPage() {
     setPage(0);
     setAnswers({});
     setErrors(new Map());
+    uploadingRef.current.clear();
+    setUploadingCount(0);
 
     formsService
       .get(id ?? '')
@@ -394,14 +407,21 @@ export default function FormFillPage() {
     return found.size === 0;
   };
 
+  const trackUpload = (fieldId: string) => (uploading: boolean) => {
+    if (uploading) uploadingRef.current.add(fieldId);
+    else uploadingRef.current.delete(fieldId);
+    setUploadingCount(uploadingRef.current.size);
+  };
+
   const next = () => {
+    if (uploadingRef.current.size > 0) return;
     if (!validatePage()) return;
     setPage((p) => Math.min(p + 1, pages.length - 1));
   };
   const back = () => setPage((p) => Math.max(p - 1, 0));
 
   const submit = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || uploadingRef.current.size > 0) return;
     if (!validatePage()) return;
     submittingRef.current = true;
     setBusy(true);
@@ -420,14 +440,19 @@ export default function FormFillPage() {
       }
 
       const result = await formsService.submitResponse(form.id, canonical, fieldLabels, user?.name);
+      // Read and cleaned exactly as the database does for the ticket and the confirmation email --
+      // the marked question, else its guess -- so the pass shown here is the one stored.
+      const sources = resolveRoleSources(pages);
+      const typedEmail = answerFrom(sources.email, canonical);
       setSubmitted({
         ticketCode: result.ticketCode,
         confirmation: result.confirmation,
         // No fallback to the account name: the ticket stores only the answer to the name
         // question, and the pass shown here must match the one the ticket link opens later.
-        attendeeName: answerForRole(form, canonical, 'name'),
-        // The database falls back to the signed-in student's address the same way.
-        email: answerForRole(form, canonical, 'email') || user?.email || '',
+        attendeeName: cleanPersonName(answerFrom(sources.name, canonical)),
+        // An empty answer falls back to the signed-in student's address, as the database does;
+        // a malformed typed one does not.
+        email: cleanEmail(typedEmail || user?.email || ''),
       });
     } catch (cause) {
       // Without this the button simply stopped spinning and the student was left staring at a
@@ -677,6 +702,7 @@ export default function FormFillPage() {
                             inputId={inputId}
                             labelledBy={labelId}
                             describedBy={describedBy}
+                            onUploadingChange={trackUpload(field.id)}
                           />
                         </div>
                         {errors.has(field.id) && (
@@ -723,13 +749,19 @@ export default function FormFillPage() {
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
 
+              {uploadingCount > 0 && (
+                <p role="status" className="min-w-0 flex-1 text-center text-xs text-slate-500">
+                  Wait for your upload to finish
+                </p>
+              )}
+
               {isLast ? (
                 <button
                   type="button"
                   onClick={submit}
                   // Retrying against a form the database has already refused only produces the
                   // same refusal, so the button stops offering it.
-                  disabled={busy || unavailable}
+                  disabled={busy || unavailable || uploadingCount > 0}
                   data-cursor="link"
                   className="flex items-center gap-2 rounded-xl bg-ieee-orange px-6 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(255,108,12,0.3)] transition hover:bg-ieee-orange-dark disabled:cursor-not-allowed disabled:opacity-70"
                 >
@@ -739,8 +771,9 @@ export default function FormFillPage() {
                 <button
                   type="button"
                   onClick={next}
+                  disabled={uploadingCount > 0}
                   data-cursor="link"
-                  className="flex items-center gap-1.5 rounded-xl bg-ieee-orange px-6 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(255,108,12,0.3)] transition hover:bg-ieee-orange-dark"
+                  className="flex items-center gap-1.5 rounded-xl bg-ieee-orange px-6 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(255,108,12,0.3)] transition hover:bg-ieee-orange-dark disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   Next <ArrowRight className="h-4 w-4" />
                 </button>

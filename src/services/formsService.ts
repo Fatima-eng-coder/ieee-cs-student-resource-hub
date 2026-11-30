@@ -653,16 +653,19 @@ function assertAttachment(file: File, imagesOnly: boolean): void {
  * recoverable from it, which is what this does. The bucket is public, so the URL needs no
  * signing and does not expire.
  */
-export function attachmentPathFromUrl(url: string): { bucket: string; path: string } | null {
-  const current = `/storage/v1/object/public/${FORM_UPLOAD_BUCKET}/`;
-  const at = url.indexOf(current);
-  if (at !== -1) return { bucket: FORM_UPLOAD_BUCKET, path: url.slice(at + current.length) };
+/** This project's public storage address; only files under it count as the application's uploads. */
+const STORAGE_PUBLIC_PREFIX = `${String(import.meta.env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '')}/storage/v1/object/public/`;
 
-  const legacy = `/storage/v1/object/public/${LEGACY_UPLOAD_BUCKET}/`;
-  const legacyAt = url.indexOf(legacy);
-  if (legacyAt === -1) return null;
-  const path = url.slice(legacyAt + legacy.length);
-  return path.startsWith(`${LEGACY_UPLOAD_PREFIX}/`) ? { bucket: LEGACY_UPLOAD_BUCKET, path } : null;
+export function attachmentPathFromUrl(url: string): { bucket: string; path: string } | null {
+  // Pinned to this project's own storage, from the start of the string: a lookalike path on
+  // another host, or one buried in a query, is somebody else's file.
+  if (!url.startsWith(STORAGE_PUBLIC_PREFIX) || /[?#]/.test(url)) return null;
+  const rest = url.slice(STORAGE_PUBLIC_PREFIX.length);
+  if (rest.startsWith(`${FORM_UPLOAD_BUCKET}/`)) return { bucket: FORM_UPLOAD_BUCKET, path: rest.slice(FORM_UPLOAD_BUCKET.length + 1) };
+  if (rest.startsWith(`${LEGACY_UPLOAD_BUCKET}/${LEGACY_UPLOAD_PREFIX}/`)) {
+    return { bucket: LEGACY_UPLOAD_BUCKET, path: rest.slice(LEGACY_UPLOAD_BUCKET.length + 1) };
+  }
+  return null;
 }
 
 /** Whether an answer is a file this application stored for a form (either bucket). */
@@ -939,6 +942,11 @@ export const formsService = {
    */
   responseCount(formId: string): number | null {
     return responseCounts.get(formId) ?? null;
+  },
+
+  /** A fresh head-only count of a form's registrations; null when it cannot be read. */
+  async countResponses(formId: string): Promise<number | null> {
+    return countResponses(formId);
   },
 
   /** Seats left and whether the form is open, straight from the database. */

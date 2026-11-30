@@ -94,6 +94,38 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * A registration's answers by question label, as the templates' {{answer:Label}} looks them up.
+ * Shared so the portal's copy-and-paste message and the emailed one fill the same blanks.
+ */
+export function answersByLabel(response: { answers: unknown; field_labels: unknown } | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!response || !isPlainObject(response.answers)) return out;
+  const labels = isPlainObject(response.field_labels) ? response.field_labels : {};
+
+  for (const [fieldId, raw] of Object.entries(response.answers)) {
+    const labelValue = labels[fieldId];
+    const label = typeof labelValue === 'string' ? labelValue.trim() : '';
+    if (!label) continue;
+    let value = '';
+    if (Array.isArray(raw)) {
+      value = raw.filter((item) => typeof item === 'string' || typeof item === 'number').map(String).join(', ');
+    } else if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
+      value = String(raw);
+    }
+    out[label] = value.trim();
+  }
+  return out;
+}
+
+/** Whether a template fills in any registration answer. */
+export function usesAnswerPlaceholders(template: { subject: string; body: string }): boolean {
+  return /\{\{\s*answer\s*:/i.test(`${template.subject}\n${template.body}`);
+}
+
 function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] ?? '';
 }
@@ -185,7 +217,9 @@ function inlineHtml(line: string, branding: MailBranding, ctx: MailContext): str
 
   // Bare links the TEMPLATE contains become clickable -- before the slots are filled, so a URL
   // somebody typed into a registration answer is never turned into a link.
-  html = html.replace(/(^|[\s(])(https?:\/\/[^\s<]+)/g, (_m, lead: string, url: string) =>
+  // A link stops where a slot starts, and never ends in sentence punctuation or the bracket it was
+  // written inside: those stay as text after it.
+  html = html.replace(/(^|[\s(])(https?:\/\/[^\s<]*[^\s<.,;:!?)\]])/g, (_m, lead: string, url: string) =>
     `${lead}<a href="${url}" style="color:${branding.accentColor};">${url}</a>`
   );
 
@@ -287,7 +321,8 @@ export function renderMail(template: MailTemplateInput, branding: MailBranding, 
     : `<span style="font-size:17px;font-weight:700;color:#111827;">${escapeHtml(brand.senderName)}</span>`;
 
   const footer = [
-    brand.footerText ? escapeHtml(brand.footerText) : '',
+    // The branding form invites a line or two, and its preview keeps the breaks; so does the email.
+    brand.footerText ? escapeHtml(brand.footerText.trim()).replace(/\r\n?|\n/g, '<br />') : '',
     brand.siteUrl ? `<a href="${escapeHtml(brand.siteUrl)}" style="color:#6b7280;">${escapeHtml(brand.siteUrl.replace(/^https?:\/\//, ''))}</a>` : '',
   ]
     .filter(Boolean)

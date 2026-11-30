@@ -84,5 +84,6 @@ export function downloadBlob(blob: Blob, filename: string): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // iOS asks "Download this file?" first and only reads the blob after the tap, so it is kept a while.
+  setTimeout(() => URL.revokeObjectURL(url), 40_000);
 }

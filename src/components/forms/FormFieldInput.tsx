@@ -17,6 +17,8 @@ interface Props {
   labelledBy?: string;
   /** Ids of the help text and the error message under the question, read out with the control. */
   describedBy?: string;
+  /** Told when an upload starts and ends, so the page can hold Next and Submit until it lands. */
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
 /** The filename at the end of a stored attachment URL, for showing what is attached. */
@@ -55,6 +57,7 @@ export default function FormFieldInput({
   inputId,
   labelledBy,
   describedBy,
+  onUploadingChange,
 }: Props) {
   const border = error ? 'border-rose-400' : 'border-black/10 focus:border-ieee-orange';
   const fileRef = useRef<HTMLInputElement>(null);
@@ -113,6 +116,7 @@ export default function FormFieldInput({
     // A new pick is a fresh attempt; the last attempt's complaint no longer describes anything.
     setUploadError(null);
     setPending({ name: file.name, preview: PREVIEWABLE.includes(file.type) ? URL.createObjectURL(file) : null });
+    onUploadingChange?.(true);
     try {
       onChange(await formsService.uploadAttachment(file, formId, imagesOnly));
     } catch (cause) {
@@ -129,6 +133,7 @@ export default function FormFieldInput({
       }
     } finally {
       setPending(null);
+      onUploadingChange?.(false);
     }
   };
 

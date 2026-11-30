@@ -26,6 +26,7 @@ export default function RegistrationTicket({ code, eventTitle, attendeeName }: R
       <div className="mt-6 grid w-full gap-2.5 sm:grid-cols-2">
         <SaveTicketQrButton code={code} />
         <Link
+          reloadDocument
           to={`/t/${code}`}
           className="flex items-center justify-center gap-2 rounded-xl border border-black/10 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange focus-visible:ring-offset-2"
         >

@@ -148,6 +148,8 @@ export default function GateScanner({
   const [torchOn, setTorchOn] = useState(false);
 
   const stopped = paused || hidden;
+  const stoppedRef = useRef(stopped);
+  stoppedRef.current = stopped;
 
   const handleScan = useCallback(
     (codes: IDetectedBarcode[]) => {
@@ -183,6 +185,17 @@ export default function GateScanner({
       trackRef.current = current;
       setLive(current !== null);
       if (!current) return;
+      // The camera can be taken away while the page stays visible (another app grabs it, the
+      // permission is revoked). The library never restarts by itself, so a fresh Scanner either
+      // gets the camera back or reports why not, which brings up the help panel. Its own stop()
+      // does not fire 'ended', so pausing for a result does not trip this.
+      current.addEventListener(
+        'ended',
+        () => {
+          if (!stoppedRef.current) setAttempt((n) => n + 1);
+        },
+        { once: true }
+      );
       autoRetriedRef.current = false;
       const capable = torchCapable(current);
       setTorchAvailable(capable);

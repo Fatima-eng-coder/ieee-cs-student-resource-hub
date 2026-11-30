@@ -143,6 +143,9 @@ const PHOTO_PATH = /\.(png|jpe?g|webp)$/i;
  * decides, as it does for a question that has since been removed and no longer has a type.
  */
 function photoUrl(type: FormFieldType | undefined, value: FormAnswer | undefined): string | null {
+  // Only file and image questions hold uploads (and a removed question, whose type is unknown);
+  // a URL typed into a text answer is never drawn.
+  if (type !== undefined && type !== 'image' && type !== 'file') return null;
   if (!isFormUploadUrl(value)) return null;
   const path = (attachmentPathFromUrl(value)?.path ?? '').replace(/[?#].*$/, '');
   if (type === 'image') return /\.pdf$/i.test(path) ? null : value;
@@ -475,7 +478,9 @@ export default function FormResponsesPage() {
                 title={text}
                 className="block max-w-[18rem] truncate font-medium text-ieee-orange hover:underline"
               >
-                {isFormUploadUrl(text) ? attachmentLabel(text) : text}
+                {(column.type === undefined || column.type === 'file' || column.type === 'image') && isFormUploadUrl(text)
+                  ? attachmentLabel(text)
+                  : text}
               </a>
             );
           }

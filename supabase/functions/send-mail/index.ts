@@ -31,7 +31,7 @@
 // @ts-types="@types/qrcode"
 import QRCode from 'qrcode';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { renderMail, type MailBranding, type RenderedMail } from '../_shared/mailTemplate.ts';
+import { answersByLabel, renderMail, usesAnswerPlaceholders, type MailBranding, type RenderedMail } from '../_shared/mailTemplate.ts';
 
 // =============================================================================================
 // Configuration
@@ -81,7 +81,12 @@ const ALLOWED_HEADERS = 'authorization, apikey, x-client-info, content-type, x-r
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_TICKETS_PER_SEND = 500;
-const MAX_FLUSH = 200;
+/**
+ * Confirmations one flush sends. Kept small because drawing a ticket QR is synchronous CPU work and
+ * an Edge Function gets about two seconds of CPU per request; the portal calls flush again while
+ * there is more to send.
+ */
+const MAX_FLUSH = 30;
 
 /**
  * The open confirmation action only picks up rows queued in the last half hour -- the email for a
@@ -108,7 +113,9 @@ const SEND_GAP_MS: Record<Provider, number> = { brevo: 150, resend: 550 };
 const MAX_RATE_LIMIT_RETRIES = 2;
 
 const QR_BUCKET = 'ticket-qr';
-const QR_OPTIONS = { errorCorrectionLevel: 'M' as const, margin: 4, width: 440 };
+// Drawn at the size the email shows it (220 px): a quarter of the pixels of a 2x image, and still
+// five pixels a module, which any phone scans comfortably.
+const QR_OPTIONS = { errorCorrectionLevel: 'M' as const, margin: 4, width: 220 };
 
 /**
  * What a test email is filled with. The code is well formed but made up, and its QR is stored
@@ -284,30 +291,6 @@ function mailDate(date = new Date()): string {
 
 function usesTicketQr(template: TemplateRow): boolean {
   return /\{\{\s*ticket_qr\s*\}\}/i.test(template.body);
-}
-
-function usesAnswers(template: TemplateRow): boolean {
-  return /\{\{\s*answer\s*:/i.test(`${template.subject}\n${template.body}`);
-}
-
-/** A registration's answers by question label, as the templates' {{answer:Label}} looks them up. */
-function answersByLabel(response: ResponseRow | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!response || !isRecord(response.answers)) return out;
-  const labels = isRecord(response.field_labels) ? response.field_labels : {};
-
-  for (const [fieldId, raw] of Object.entries(response.answers)) {
-    const label = asText(labels[fieldId]).trim();
-    if (!label) continue;
-    let value = '';
-    if (Array.isArray(raw)) {
-      value = raw.filter((item) => typeof item === 'string' || typeof item === 'number').map(String).join(', ');
-    } else if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
-      value = String(raw);
-    }
-    out[label] = value.trim();
-  }
-  return out;
 }
 
 /** For a test: every {{answer:Label}} in the template shows where that answer would go. */
@@ -729,7 +712,8 @@ function explainRefusal(provider: Provider, reply: ProviderReply): Delivery {
     const monthly = /monthly/i.test(reply.code) || /monthly/i.test(reply.message);
     return { ok: false, retryLater: true, stopBatch: true, error: monthly ? MONTHLY_LIMIT_MESSAGE : DAILY_LIMIT_MESSAGE };
   }
-  if (reply.status === 401) {
+  // Resend answers a wrong key with 403 and code invalid_api_key, not 401.
+  if (reply.status === 401 || /api_key/i.test(reply.code)) {
     return {
       ok: false,
       retryLater: true,
@@ -853,7 +837,8 @@ async function claimConfirmations(
 // Confirmations
 // =============================================================================================
 
-type ConfirmationResult = 'sent' | 'failed' | 'skipped';
+/** 'requeued': it could not go now (a limit, an outage) and is back in the queue with the reason. */
+type ConfirmationResult = 'sent' | 'requeued' | 'failed' | 'skipped';
 
 /**
  * Sends one claimed confirmation and records the outcome on its row.
@@ -873,6 +858,8 @@ async function sendConfirmation(run: Run, row: LogRow): Promise<{ result: Confir
 
   const email = asText(row.to_email).trim().toLowerCase();
   if (!isEmail(email)) return skip('The registration has no valid email address to send to.');
+  // Deleting a registration (or its form) only clears the link on this row, so check it is still there.
+  if (!row.response_id) return skip('The registration was deleted before this email was sent.');
 
   try {
     const form = await getForm(run, row.form_id);
@@ -888,7 +875,8 @@ async function sendConfirmation(run: Run, row: LogRow): Promise<{ result: Confir
       : row.response_id
         ? await getTicket(run, { responseId: row.response_id })
         : null;
-    const response = row.response_id && usesAnswers(template) ? await getResponse(run, row.response_id) : null;
+    if (ticket?.status === 'cancelled') return skip('The ticket was cancelled before this email was sent.');
+    const response = row.response_id && usesAnswerPlaceholders(template) ? await getResponse(run, row.response_id) : null;
     const name = cleanPersonName(row.to_name) || cleanPersonName(ticket?.attendee_name);
     const to = { email, name };
 
@@ -906,7 +894,7 @@ async function sendConfirmation(run: Run, row: LogRow): Promise<{ result: Confir
       return { result: 'sent', stop: null };
     }
     await finish({ status: delivery.retryLater ? 'queued' : 'failed', subject: mail.subject, error: delivery.error });
-    return { result: 'failed', stop: delivery.stopBatch ? delivery.error : null };
+    return { result: delivery.retryLater ? 'requeued' : 'failed', stop: delivery.stopBatch ? delivery.error : null };
   } catch (error) {
     const known = error instanceof StepError || error instanceof HttpError;
     const retryLater = error instanceof StepError ? error.retryLater : true;
@@ -915,7 +903,7 @@ async function sendConfirmation(run: Run, row: LogRow): Promise<{ result: Confir
       status: retryLater ? 'queued' : 'failed',
       error: known ? (error as Error).message : 'Something went wrong while preparing this email. It is still queued.',
     });
-    return { result: 'failed', stop: null };
+    return { result: retryLater ? 'requeued' : 'failed', stop: null };
   }
 }
 
@@ -927,7 +915,7 @@ async function handleConfirmation(body: Record<string, unknown>, started: number
   const since = new Date(Date.now() - CONFIRMATION_WINDOW_MS).toISOString();
   const rows = await claimConfirmations(run, { responseId: body.responseId.toLowerCase(), since });
 
-  const counts = { sent: 0, failed: 0, skipped: 0 };
+  const counts = { sent: 0, requeued: 0, failed: 0, skipped: 0 };
   for (const row of rows) {
     const { result } = await sendConfirmation(run, row);
     counts[result] += 1;
@@ -971,6 +959,31 @@ async function claimDue(run: Run, formId: string, since: string): Promise<LogRow
   return id ? claimConfirmations(run, { id }) : [];
 }
 
+/**
+ * Managers: send one confirmation that was skipped (the per-address daily limit, a missing
+ * template) or refused, on purpose. Claimed from 'skipped' or 'failed' in one UPDATE, so pressing
+ * the button twice sends it once.
+ */
+async function handleResend(body: Record<string, unknown>, started: number) {
+  if (!isUuid(body.logId)) throw new HttpError(400, 'Choose the email to send again.');
+  const run = await startRun(started);
+  const { data, error } = await run.db
+    .from('mail_log')
+    .update({ status: 'sending', claimed_at: new Date().toISOString(), send_after: null })
+    .eq('id', body.logId.toLowerCase())
+    .eq('kind', 'confirmation')
+    .in('status', ['skipped', 'failed'])
+    .not('response_id', 'is', null)
+    .select(LOG_COLUMNS);
+  if (error) throw dbError('pick up that email', error);
+  const [row] = (data ?? []) as unknown as LogRow[];
+  if (!row) {
+    throw new HttpError(409, 'That email is no longer waiting to be sent again: it was sent, or its registration was deleted. Reload the outbox.');
+  }
+  const { result, stop } = await sendConfirmation(run, row);
+  return stop ? { result, stoppedBecause: stop } : { result };
+}
+
 /** Managers: every confirmation still waiting, oldest first, however old. */
 async function handleFlush(started: number) {
   const run = await startRun(started);
@@ -986,9 +999,9 @@ async function handleFlush(started: number) {
     .eq('status', 'sending')
     .lt('claimed_at', new Date(Date.now() - 15 * 60 * 1000).toISOString());
 
-  const { data, error } = await run.db
+  const { data, error, count } = await run.db
     .from('mail_log')
-    .select('id')
+    .select('id', { count: 'exact' })
     .eq('kind', 'confirmation')
     .eq('status', 'queued')
     .order('created_at', { ascending: true })
@@ -996,7 +1009,8 @@ async function handleFlush(started: number) {
   if (error) throw dbError('read the queued emails', error);
   const ids = ((data ?? []) as { id: string }[]).map((row) => row.id);
 
-  const counts = { sent: 0, failed: 0, skipped: 0, remaining: 0 };
+  // Whatever is past this run's cap is still waiting, and the portal sends another run for it.
+  const counts = { sent: 0, requeued: 0, failed: 0, skipped: 0, remaining: Math.max(0, (count ?? ids.length) - ids.length) };
   let stopped: string | null = null;
 
   // Claimed one at a time, just before each is sent: if the run stops early (a limit, the time
@@ -1099,7 +1113,7 @@ async function handleSend(body: Record<string, unknown>, userId: string, started
 
   const tickets = await getRowsByIds<TicketRow>(run, 'tickets', TICKET_COLUMNS, ticketIds, 'read the tickets');
   const responseIds = [...new Set([...tickets.values()].map((t) => t.response_id).filter((id): id is string => Boolean(id)))];
-  const responses = usesAnswers(template)
+  const responses = usesAnswerPlaceholders(template)
     ? await getRowsByIds<ResponseRow>(run, 'form_responses', 'id,answers,field_labels', responseIds, 'read the registrations')
     : new Map<string, ResponseRow>();
 
@@ -1252,8 +1266,12 @@ Deno.serve(async (req) => {
         await requireManager(req);
         return json(req, 200, await handleFlush(started));
       }
+      case 'resend': {
+        await requireManager(req);
+        return json(req, 200, await handleResend(body, started));
+      }
       default:
-        throw new HttpError(400, 'Unknown request. The mail service understands status, confirmation, send, test and flush.');
+        throw new HttpError(400, 'Unknown request. The mail service understands status, confirmation, send, test, flush and resend.');
     }
   } catch (error) {
     if (error instanceof HttpError) return json(req, error.status, { error: error.message });

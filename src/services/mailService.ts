@@ -3,6 +3,7 @@ import { SITE_URL, formatTicketCode, ticketUrl } from '@/config/site';
 import { ticketQrDataUrl } from '@/utils/qr';
 import {
   DEFAULT_TEMPLATES,
+  answersByLabel,
   renderMail,
   type MailBranding,
   type MailContext,
@@ -250,6 +251,17 @@ export const mailService = {
     return (data ?? []).map((row) => toLog(row as Record<string, unknown>));
   },
 
+  /** A registration's answers by question label, for {{answer:Label}} in a copied message. */
+  async answersForResponse(responseId: string): Promise<Record<string, string>> {
+    const { data, error } = await supabase
+      .from('form_responses')
+      .select('id,answers,field_labels')
+      .eq('id', responseId)
+      .maybeSingle();
+    if (error) throw friendlyError(error);
+    return answersByLabel(data);
+  },
+
   /** Records that an admin copied a message out to send it themselves. */
   async logCopied(entry: { formId: string | null; ticketId: string | null; templateId: string | null; toEmail: string; toName: string; subject: string }): Promise<void> {
     const { data: userData } = await supabase.auth.getUser();
@@ -292,15 +304,39 @@ export const mailService = {
   },
 
   /** Sends every confirmation still waiting in the queue (e.g. the function was not deployed yet). */
-  async flushQueued(): Promise<{ sent: number; failed: number; skipped: number; remaining: number; stoppedBecause: string | null }> {
+  /**
+   * One run of the queue (at most a few dozen emails). `requeued` went back to the queue with a
+   * reason (a daily limit, an outage); `remaining` were not reached this run.
+   */
+  async flushQueued(): Promise<FlushSummary> {
     await refreshAuthSession();
-    const data = await invokeMail<{ sent?: number; failed?: number; skipped?: number; remaining?: number; stoppedBecause?: string }>({ action: 'flush' });
+    const data = await invokeMail<Partial<Omit<FlushSummary, 'stoppedBecause'>> & { stoppedBecause?: string }>({ action: 'flush' });
     return {
       sent: data?.sent ?? 0,
+      requeued: data?.requeued ?? 0,
       failed: data?.failed ?? 0,
       skipped: data?.skipped ?? 0,
       remaining: data?.remaining ?? 0,
       stoppedBecause: data?.stoppedBecause ?? null,
     };
   },
+
+  /** Sends one skipped or failed confirmation again, on a manager's say-so. */
+  async resendConfirmation(logId: string): Promise<{ result: 'sent' | 'requeued' | 'failed' | 'skipped'; stoppedBecause: string | null }> {
+    await refreshAuthSession();
+    const data = await invokeMail<{ result?: 'sent' | 'requeued' | 'failed' | 'skipped'; stoppedBecause?: string }>({
+      action: 'resend',
+      logId,
+    });
+    return { result: data?.result ?? 'failed', stoppedBecause: data?.stoppedBecause ?? null };
+  },
 };
+
+export interface FlushSummary {
+  sent: number;
+  requeued: number;
+  failed: number;
+  skipped: number;
+  remaining: number;
+  stoppedBecause: string | null;
+}

@@ -33,10 +33,26 @@ function gateError(error: { code?: string; message?: string }): Error {
   const message = error.message || 'Something went wrong. Please try again.';
   if (error.code === '28000') return new GateSessionError(message);
   const lower = message.toLowerCase();
-  if (lower.includes('network') || lower.includes('fetch') || lower.includes('failed to')) {
+  if (lower.startsWith('aborterror')) {
+    return new Error('No answer from the server. Check the phone has internet, then try again.');
+  }
+  // Chrome says "Failed to fetch", Firefox "NetworkError…", Safari "Load failed".
+  if (lower.includes('network') || lower.includes('fetch') || lower.includes('failed to') || lower.includes('load failed')) {
     return new Error('No connection. Check the phone has internet, then try again.');
   }
   return new Error(message);
+}
+
+/**
+ * A deadline for one gate call. Venue Wi-Fi and mobile data stall rather than fail, and without
+ * this a guard could stare at a spinner for minutes. An AbortController rather than
+ * AbortSignal.timeout() because the latter is missing on iOS 15. A retry after a check-in that did
+ * land is safe: the second call answers already_present.
+ */
+function gateDeadline(ms = 12_000): AbortSignal {
+  const controller = new AbortController();
+  window.setTimeout(() => controller.abort(), ms);
+  return controller.signal;
 }
 
 interface GateTicketRow {
@@ -99,10 +115,12 @@ export const gateService = {
   },
 
   async login(username: string, password: string): Promise<GateSession> {
-    const { data, error } = await supabase.rpc('verifier_login', {
-      p_username: username.trim().toLowerCase(),
-      p_password: password,
-    });
+    const { data, error } = await supabase
+      .rpc('verifier_login', {
+        p_username: username.trim().toLowerCase(),
+        p_password: password,
+      })
+      .abortSignal(gateDeadline());
     if (error) throw gateError(error);
 
     const payload = (data ?? {}) as { error?: string; token?: string; expires_at?: string } & Partial<SessionPayload>;
@@ -127,10 +145,15 @@ export const gateService = {
 
   /** Re-checks a saved session with the server and refreshes the events it may work. */
   async refresh(session: GateSession): Promise<GateSession> {
-    const { data, error } = await supabase.rpc('verifier_session', { p_token: session.token });
+    const { data, error } = await supabase
+      .rpc('verifier_session', { p_token: session.token })
+      .abortSignal(gateDeadline());
+    // The guard may have signed out, or someone else signed in on this phone, while this was in
+    // flight; the answer then belongs to a session that is no longer the stored one.
+    const stillStored = readStored()?.token === session.token;
     if (error) {
       const failure = gateError(error);
-      if (failure instanceof GateSessionError) store(null);
+      if (failure instanceof GateSessionError && stillStored) store(null);
       throw failure;
     }
     const payload = data as SessionPayload;
@@ -143,7 +166,7 @@ export const gateService = {
       },
       forms: payload.forms ?? [],
     };
-    store(next);
+    if (stillStored) store(next);
     return next;
   },
 
@@ -156,11 +179,13 @@ export const gateService = {
 
   /** Scan to admit: one atomic call that admits a valid ticket or says why not. */
   async checkIn(session: GateSession, code: string, formId: string): Promise<GateCheckInResult> {
-    const { data, error } = await supabase.rpc('verifier_check_in', {
-      p_token: session.token,
-      p_code: code,
-      p_form_id: formId,
-    });
+    const { data, error } = await supabase
+      .rpc('verifier_check_in', {
+        p_token: session.token,
+        p_code: code,
+        p_form_id: formId,
+      })
+      .abortSignal(gateDeadline());
     if (error) throw gateError(error);
 
     const payload = data as { result: string; ticket?: GateTicketRow; form_title?: string };
@@ -179,17 +204,21 @@ export const gateService = {
 
   /** Corrections at the gate: undo an admission, mark absent, back to not checked in. */
   async setStatus(session: GateSession, ticketId: string, status: Exclude<TicketStatus, 'cancelled'>): Promise<GateTicket> {
-    const { data, error } = await supabase.rpc('verifier_set_status', {
-      p_token: session.token,
-      p_ticket_id: ticketId,
-      p_status: status,
-    });
+    const { data, error } = await supabase
+      .rpc('verifier_set_status', {
+        p_token: session.token,
+        p_ticket_id: ticketId,
+        p_status: status,
+      })
+      .abortSignal(gateDeadline());
     if (error) throw gateError(error);
     return toGateTicket((data as { ticket: GateTicketRow }).ticket);
   },
 
   async stats(session: GateSession, formId: string): Promise<TicketCounts> {
-    const { data, error } = await supabase.rpc('verifier_stats', { p_token: session.token, p_form_id: formId });
+    const { data, error } = await supabase
+      .rpc('verifier_stats', { p_token: session.token, p_form_id: formId })
+      .abortSignal(gateDeadline());
     if (error) throw gateError(error);
     const row = (data ?? {}) as Partial<TicketCounts>;
     return {

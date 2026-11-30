@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import { Inbox, Loader2, RefreshCw, Search, Send, ShieldAlert } from 'lucide-react';
 import { mailService } from '@/services/mailService';
 import type { MailConnection, MailLogEntry, MailLogStatus } from '@/types';
@@ -35,6 +35,7 @@ export default function OutboxPanel({ entries, loading, error, connection, formT
   const [flushing, setFlushing] = useState(false);
   const [flushNotice, setFlushNotice] = useState<string | null>(null);
   const [flushError, setFlushError] = useState<string | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
 
   const counts = useMemo(() => {
     const tally = new Map<MailLogStatus, number>();
@@ -63,33 +64,90 @@ export default function OutboxPanel({ entries, loading, error, connection, formT
 
   const page = visible.slice(0, shown);
 
+  /*
+   * Each run of the function sends a few dozen at most (drawing ticket QRs costs CPU, and a run
+   * only gets so much), so the queue is worked through in runs until it is empty, a run sends
+   * nothing (everything left keeps coming back, e.g. a daily limit), or ten runs have gone.
+   */
   const flush = async () => {
     setFlushing(true);
     setFlushError(null);
     setFlushNotice(null);
+    const total = { sent: 0, requeued: 0, failed: 0, skipped: 0, remaining: 0, stoppedBecause: null as string | null };
+    let failure: string | null = null;
     try {
-      const { sent, failed, remaining, stoppedBecause } = await mailService.flushQueued();
-      // What is still waiting, and why the run stopped (a daily limit, the time each run gets).
-      const leftOver =
-        remaining > 0
-          ? ` ${remaining} ${remaining === 1 ? 'is' : 'are'} still waiting${stoppedBecause ? ` — ${stoppedBecause}` : ''}; press Send again later.`
-          : '';
-      if (sent === 0 && failed === 0 && remaining === 0) setFlushNotice('There was nothing left in the queue to send.');
-      else if (failed === 0) setFlushNotice(`Sent ${sent} confirmation ${sent === 1 ? 'email' : 'emails'}.${leftOver}`);
-      else {
-        // A partly failed run is reported as a problem, not a success with a footnote: the
-        // people in the failed rows still have not heard back.
-        setFlushError(
-          `Sent ${sent}, but ${failed} could not be sent. Choose the Failed filter to see why.${leftOver}`
-        );
+      for (let run = 0; run < 10; run += 1) {
+        const result = await mailService.flushQueued();
+        total.sent += result.sent;
+        total.requeued += result.requeued;
+        total.failed += result.failed;
+        total.skipped += result.skipped;
+        total.remaining = result.remaining;
+        total.stoppedBecause = result.stoppedBecause;
+        if (result.remaining === 0 || result.stoppedBecause || result.sent === 0) break;
       }
+    } catch (err) {
+      failure = err instanceof Error ? err.message : 'The queue could not be sent. Please try again.';
+    }
+
+    const { sent, requeued, failed, skipped, remaining, stoppedBecause } = total;
+    const parts = [`Sent ${sent} confirmation ${sent === 1 ? 'email' : 'emails'}`];
+    if (requeued) parts.push(`${requeued} went back to the queue (the Queued filter shows why)`);
+    if (failed) parts.push(`${failed} failed (see the Failed filter)`);
+    if (skipped) parts.push(`${skipped} were skipped (see the Skipped filter)`);
+    let message = `${parts.join(', ')}.`;
+    if (remaining > 0) message += ` ${remaining} ${remaining === 1 ? 'is' : 'are'} still waiting; press Send again later.`;
+    if (stoppedBecause) message += ` Sending stopped: ${stoppedBecause}`;
+    if (failure) message = sent + requeued + failed + skipped > 0 ? `${message} Then: ${failure}` : failure;
+
+    if (!failure && sent + requeued + failed + skipped + remaining === 0) setFlushNotice('There was nothing left in the queue to send.');
+    // A partly failed run is reported as a problem, not a success with a footnote: the people in
+    // those rows still have not heard back.
+    else if (failure || failed + requeued > 0 || stoppedBecause) setFlushError(message);
+    else setFlushNotice(message);
+    onReload();
+    setFlushing(false);
+  };
+
+  /**
+   * A confirmation the database held back (three to one address in a day, no template yet) or the
+   * provider refused can be sent on purpose from its row -- the skip reason says to do exactly that.
+   */
+  const resend = async (entry: MailLogEntry) => {
+    setResendingId(entry.id);
+    setFlushError(null);
+    setFlushNotice(null);
+    try {
+      const { result, stoppedBecause } = await mailService.resendConfirmation(entry.id);
+      const who = entry.toName || entry.toEmail || 'this person';
+      if (result === 'sent') setFlushNotice(`Confirmation sent to ${who}.`);
+      else if (result === 'requeued') setFlushError(`It could not go out right now and is back in the queue.${stoppedBecause ? ` ${stoppedBecause}` : ''}`);
+      else if (result === 'skipped') setFlushError('It was skipped again. Its row says why.');
+      else setFlushError('The email provider refused it. Its row says why.');
       onReload();
     } catch (err) {
-      setFlushError(err instanceof Error ? err.message : 'The queue could not be sent. Please try again.');
+      setFlushError(err instanceof Error ? err.message : 'That email could not be sent. Please try again.');
     } finally {
-      setFlushing(false);
+      setResendingId(null);
     }
   };
+
+  const canResend = (entry: MailLogEntry) =>
+    connected && entry.kind === 'confirmation' && (entry.status === 'skipped' || entry.status === 'failed') && !!entry.responseId;
+
+  const resendButton = (entry: MailLogEntry): ReactNode =>
+    canResend(entry) ? (
+      <button
+        type="button"
+        onClick={() => void resend(entry)}
+        disabled={resendingId !== null}
+        className={`${quietButton} mt-2`}
+        aria-label={`Send the confirmation to ${entry.toName || entry.toEmail} now`}
+      >
+        {resendingId === entry.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Send className="h-3.5 w-3.5" aria-hidden="true" />}
+        {resendingId === entry.id ? 'Sending…' : 'Send now'}
+      </button>
+    ) : null;
 
   const formLine = (entry: MailLogEntry) => (entry.formId ? formTitles?.get(entry.formId) ?? null : null);
 
@@ -220,6 +278,7 @@ export default function OutboxPanel({ entries, loading, error, connection, formT
                       {formLine(entry) ? ` · ${formLine(entry)}` : ''}
                     </p>
                     {entry.error && <p className="mt-2 break-words rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{entry.error}</p>}
+                    {resendButton(entry)}
                   </li>
                 ))}
               </ul>
@@ -268,6 +327,7 @@ export default function OutboxPanel({ entries, loading, error, connection, formT
                           ) : (
                             <span className="text-slate-300">—</span>
                           )}
+                          {resendButton(entry)}
                         </td>
                       </tr>
                     ))}

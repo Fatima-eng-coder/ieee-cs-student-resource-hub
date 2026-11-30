@@ -126,6 +126,7 @@ export default function AdminTicketsPage() {
   // form's people under the new form's name -- that is the list somebody takes to the door.
   const [data, setData] = useState<{ formId: string; tickets: Ticket[] } | null>(null);
   const [mailLog, setMailLog] = useState<{ formId: string; log: MailLogEntry[] } | null>(null);
+  const [registered, setRegistered] = useState<{ formId: string; count: number | null } | null>(null);
   const [loadError, setLoadError] = useState<{ formId: string; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -147,6 +148,8 @@ export default function AdminTicketsPage() {
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Ticket | null>(null);
   const [emailOpen, setEmailOpen] = useState(false);
+  /** A bulk email run keeps going while the drawer is open; it cannot be closed or restarted until it ends. */
+  const [mailing, setMailing] = useState(false);
   const [photoIndex, setPhotoIndex] = useState<number | null>(null);
 
   const tickets = data && data.formId === formId ? data.tickets : null;
@@ -238,14 +241,17 @@ export default function AdminTicketsPage() {
   const load = useCallback(async (id: string) => {
     const seq = ++requestSeq.current;
     try {
-      const [rows, entries] = await Promise.all([
+      const [rows, entries, count] = await Promise.all([
         ticketsService.listForForm(id),
         // The mail column is a convenience; a log that cannot be read must not cost the desk its list.
         mailService.listLog({ formId: id, limit: MAIL_LOG_LIMIT }).catch(() => null),
+        // Read fresh with the tickets, so "N have no ticket yet" grows as people register.
+        formsService.countResponses(id).catch(() => null),
       ]);
       if (seq < appliedSeq.current) return;
       appliedSeq.current = seq;
       setData({ formId: id, tickets: rows });
+      setRegistered({ formId: id, count });
       if (entries) setMailLog({ formId: id, log: entries });
       setLoadError(null);
     } catch (err) {
@@ -253,6 +259,10 @@ export default function AdminTicketsPage() {
       setLoadError({ formId: id, message: describe(err, 'The tickets could not be loaded.') });
     }
   }, []);
+  /** The admin's own write is newer than any read already in flight; those reads are dropped. */
+  const supersedeReads = () => {
+    appliedSeq.current = ++requestSeq.current;
+  };
 
   useEffect(() => {
     if (!canManage || !formId) return;
@@ -305,9 +315,9 @@ export default function AdminTicketsPage() {
     () => (tickets ?? []).filter((ticket) => (statusFilter === 'all' || ticket.status === statusFilter) && ticketMatches(ticket, query)),
     [tickets, statusFilter, query]
   );
-  // Always worked out against the current list, so a selection made on another form -- reached
-  // with the browser's back button -- can never act on this one.
-  const selectedTickets = useMemo(() => (tickets ?? []).filter((ticket) => selected.has(ticket.id)), [tickets, selected]);
+  // Only what is on screen: worked out against the filtered rows, so a selection made on another
+  // form, or a ticket the filter or search now hides (or a gate moved out of it), is never acted on.
+  const selectedTickets = useMemo(() => rows.filter((ticket) => selected.has(ticket.id)), [rows, selected]);
 
   const photoTickets = useMemo(() => (tickets ?? []).filter((ticket) => ticket.photoUrl), [tickets]);
   const photos = useMemo<LightboxImage[]>(
@@ -326,7 +336,7 @@ export default function AdminTicketsPage() {
   const shareTicket = tickets?.find((ticket) => ticket.id === shareId) ?? null;
   const historyTicket = tickets?.find((ticket) => ticket.id === historyId) ?? null;
 
-  const responseCount = formId ? formsService.responseCount(formId) : null;
+  const responseCount = registered && registered.formId === formId ? registered.count : null;
   const withoutTicket =
     responseCount !== null && tickets ? Math.max(0, responseCount - tickets.filter((ticket) => ticket.responseId).length) : 0;
 
@@ -342,17 +352,19 @@ export default function AdminTicketsPage() {
       return next;
     });
 
-  const merge = (updated: Ticket[]) =>
+  const merge = (updated: Ticket[]) => {
+    supersedeReads();
     setData((current) => {
       if (!current || updated.length === 0) return current;
       const byId = new Map(updated.map((ticket) => [ticket.id, ticket]));
       return { ...current, tickets: current.tickets.map((ticket) => byId.get(ticket.id) ?? ticket) };
     });
+  };
 
   const setStatus = async (ticket: Ticket, status: TicketStatus) => {
     markBusy([ticket.id], true);
     try {
-      merge([await ticketsService.setStatus(ticket.id, status)]);
+      merge([await ticketsService.setStatus(ticket.id, status, ticket.status)]);
       if (status === 'cancelled') {
         say('success', `${nameOf(ticket)}'s ticket is cancelled. The gate will turn it away until you restore it.`);
       } else if (ticket.status === 'cancelled') {
@@ -429,6 +441,7 @@ export default function AdminTicketsPage() {
     }
 
     const created = await ticketsService.createManual(formId, input);
+    supersedeReads();
     setData((current) =>
       current && current.formId === created.formId
         ? { ...current, tickets: [...current.tickets.filter((ticket) => ticket.id !== created.id), created] }
@@ -447,6 +460,7 @@ export default function AdminTicketsPage() {
     markBusy([ticket.id], true);
     try {
       await ticketsService.remove(ticket.id);
+      supersedeReads();
       setData((current) =>
         current ? { ...current, tickets: current.tickets.filter((item) => item.id !== ticket.id) } : current
       );
@@ -851,6 +865,7 @@ export default function AdminTicketsPage() {
                   <button
                     type="button"
                     className={bulkPrimaryBtn}
+                    disabled={mailing}
                     onClick={() => setEmailOpen(true)}
                   >
                     <Mail className="h-3.5 w-3.5" /> Email tickets
@@ -892,7 +907,10 @@ export default function AdminTicketsPage() {
 
       <EmailTicketsDrawer
         open={emailOpen}
-        onClose={() => setEmailOpen(false)}
+        onClose={() => {
+          if (!mailing) setEmailOpen(false);
+        }}
+        onBusyChange={setMailing}
         tickets={selectedTickets}
         templates={templates}
         preferredTemplateId={selectedForm?.ticketTemplateId}

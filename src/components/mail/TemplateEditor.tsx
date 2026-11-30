@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
+import { useBlocker } from 'react-router-dom';
 import { Eye, Loader2, PenLine, Send, Ticket, Trash2, TriangleAlert, X } from 'lucide-react';
 import { AdminField, AdminSelect } from '@/components/admin/AdminField';
 import ConfirmModal from '@/components/ui/ConfirmModal';
@@ -105,6 +106,19 @@ export default function TemplateEditor({
   const touched = useRef({ subject: false, body: false });
 
   const dirty = !sameDraft(draft, saved ? toDraft(saved) : BLANK);
+
+  // Leaving with unsaved words is asked about however it happens: the close button and Escape
+  // (requestClose below), a reload or closing the tab (the browser's own prompt), or a link
+  // elsewhere in the portal (the router's blocker). Only a change of page counts, so the mail
+  // page's own ?tab= updates pass straight through.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // The sample ticket's QR, drawn once. The preview shows without it until it is ready.
   useEffect(() => {
@@ -218,7 +232,27 @@ export default function TemplateEditor({
       if (event.key === 'Escape') {
         if (confirmDelete) setConfirmDelete(false);
         else if (confirmDiscard) setConfirmDiscard(false);
-        else requestClose();
+        else if (blocker.state !== 'blocked') requestClose();
+      } else if (event.key === 'Tab' && !confirmDelete && !confirmDiscard && blocker.state !== 'blocked') {
+        // The panel is modal: Tab cycles inside it instead of wandering to the page underneath.
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusable = Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),iframe,[tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((element) => element.offsetParent !== null || element === document.activeElement);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || !panel.contains(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+          event.preventDefault();
+          first.focus();
+        }
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         if (!confirmDelete && !confirmDiscard && (dirty || !saved)) void save();
@@ -315,6 +349,7 @@ export default function TemplateEditor({
         aria-hidden="true"
       />
       <motion.div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -372,7 +407,9 @@ export default function TemplateEditor({
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          <div className="grid gap-6 p-4 sm:p-5 lg:grid-cols-2">
+          {/* grid-cols-1 (minmax(0, 1fr)) lets the column shrink to the screen; an implicit track
+              would grow to the preview frame's fixed width and the phone scale-to-fit never applies. */}
+          <div className="grid grid-cols-1 gap-6 p-4 sm:p-5 lg:grid-cols-2">
             <section className={`flex flex-col gap-4 ${pane === 'write' ? '' : 'hidden lg:flex'}`} aria-label="Write the template">
               <AdminField label="Template name" required hint="Only the committee sees this. For example: Hackathon ticket.">
                 <input
@@ -597,6 +634,21 @@ export default function TemplateEditor({
           setConfirmDiscard(false);
           onClose();
         }}
+      />
+
+      <ConfirmModal
+        open={blocker.state === 'blocked'}
+        title="Leave without saving?"
+        description={
+          saved
+            ? 'Your changes to this template are not saved. The template keeps the version you last saved.'
+            : 'This template has not been saved yet, so it will not be kept.'
+        }
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        danger
+        onCancel={() => blocker.reset?.()}
+        onConfirm={() => blocker.proceed?.()}
       />
     </>
   );

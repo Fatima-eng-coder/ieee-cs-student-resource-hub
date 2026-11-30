@@ -268,94 +268,104 @@ export default function AdminMailPage() {
 
   return (
     <div>
-      <AdminTopbar title="Email" subtitle="Templates, branding and everything the site sends" />
+      {/* Everything under the template editor is out of reach while it is open, so keyboard focus
+          cannot wander behind the panel and open a second template over unsaved work. */}
+      <div inert={editing !== null}>
+        <AdminTopbar title="Email" subtitle="Templates, branding and everything the site sends" />
 
-      <div className="flex flex-col gap-5 p-4 sm:p-6">
-        <ConnectionCard connection={connection} checking={checking} onCheck={() => void checkConnection()} />
+        <div className="flex flex-col gap-5 p-4 sm:p-6">
+          <ConnectionCard connection={connection} checking={checking} onCheck={() => void checkConnection()} />
 
-        {pageError && <Banner tone="error">{pageError}</Banner>}
-        {notice && <Banner tone="success">{notice}</Banner>}
+          {pageError && <Banner tone="error">{pageError}</Banner>}
+          {notice && <Banner tone="success">{notice}</Banner>}
 
-        <div>
-          <div
-            role="tablist"
-            aria-label="Email sections"
-            onKeyDown={onTabKeyDown}
-            className="flex w-full gap-1 overflow-x-auto rounded-xl border border-black/5 bg-white p-1 shadow-[0_8px_30px_rgba(10,10,12,0.06)] sm:inline-flex sm:w-auto"
-          >
-            {TABS.map(({ id, label, icon: TabIcon }) => {
-              const active = tab === id;
-              return (
-                <button
-                  key={id}
-                  ref={(element) => {
-                    tabRefs.current[id] = element;
-                  }}
-                  id={`mail-tab-${id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls={active ? 'mail-tabpanel' : undefined}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => selectTab(id)}
-                  className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange sm:flex-none sm:px-4 ${
-                    active ? 'bg-ieee-orange text-white shadow-sm' : 'text-slate-500 hover:text-ieee-orange'
-                  }`}
-                >
-                  <TabIcon className="h-4 w-4" aria-hidden="true" />
-                  {label}
-                  {id === 'outbox' && needsAttention > 0 && (
-                    <span
-                      className={`rounded-full px-1.5 font-mono text-[10px] ${active ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-800'}`}
-                    >
-                      {needsAttention}
-                      <span className="sr-only"> need attention</span>
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <div>
+            <div
+              role="tablist"
+              aria-label="Email sections"
+              onKeyDown={onTabKeyDown}
+              className="flex w-full gap-1 overflow-x-auto rounded-xl border border-black/5 bg-white p-1 shadow-[0_8px_30px_rgba(10,10,12,0.06)] sm:inline-flex sm:w-auto"
+            >
+              {TABS.map(({ id, label, icon: TabIcon }) => {
+                const active = tab === id;
+                return (
+                  <button
+                    key={id}
+                    ref={(element) => {
+                      tabRefs.current[id] = element;
+                    }}
+                    id={`mail-tab-${id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={active ? 'mail-tabpanel' : undefined}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => selectTab(id)}
+                    className={`flex flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange sm:flex-none sm:px-4 ${
+                      active ? 'bg-ieee-orange text-white shadow-sm' : 'text-slate-500 hover:text-ieee-orange'
+                    }`}
+                  >
+                    <TabIcon className="h-4 w-4" aria-hidden="true" />
+                    {label}
+                    {id === 'outbox' && needsAttention > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 font-mono text-[10px] ${active ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-800'}`}
+                      >
+                        {needsAttention}
+                        <span className="sr-only"> need attention</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-          <div id="mail-tabpanel" role="tabpanel" aria-labelledby={`mail-tab-${tab}`} className="mt-4">
-            {tab === 'templates' &&
-              (templates === null && templatesLoading ? (
-                <div className="grid gap-3 md:grid-cols-2" aria-label="Loading templates">
-                  <div className="h-32 animate-pulse rounded-2xl border border-black/5 bg-white" />
-                  <div className="h-32 animate-pulse rounded-2xl border border-black/5 bg-white" />
-                </div>
-              ) : templates === null ? (
-                loadFailed('The templates could not be read', templatesError, () => void loadTemplates(), templatesLoading)
-              ) : (
-                <TemplateList
-                  templates={templates}
-                  usage={usage}
-                  creatingStarters={creatingStarters}
-                  onOpen={(template) => openEditor(template)}
-                  onNew={() => openEditor(null)}
-                  onCreateStarters={() => void createStarters()}
+            <div id="mail-tabpanel" role="tabpanel" aria-labelledby={`mail-tab-${tab}`} className="mt-4">
+              {tab === 'templates' &&
+                (templates === null && templatesLoading ? (
+                  <div className="grid gap-3 md:grid-cols-2" aria-label="Loading templates">
+                    <div className="h-32 animate-pulse rounded-2xl border border-black/5 bg-white" />
+                    <div className="h-32 animate-pulse rounded-2xl border border-black/5 bg-white" />
+                  </div>
+                ) : templates === null ? (
+                  loadFailed('The templates could not be read', templatesError, () => void loadTemplates(), templatesLoading)
+                ) : (
+                  <TemplateList
+                    templates={templates}
+                    usage={usage}
+                    creatingStarters={creatingStarters}
+                    onOpen={(template) => openEditor(template)}
+                    onNew={() => openEditor(null)}
+                    onCreateStarters={() => void createStarters()}
+                  />
+                ))}
+
+              {tab === 'outbox' && (
+                <OutboxPanel
+                  entries={log}
+                  loading={logLoading}
+                  error={logError}
+                  connection={connection}
+                  formTitles={formTitles}
+                  onReload={() => void loadLog()}
                 />
-              ))}
+              )}
 
-            {tab === 'outbox' && (
-              <OutboxPanel
-                entries={log}
-                loading={logLoading}
-                error={logError}
-                connection={connection}
-                formTitles={formTitles}
-                onReload={() => void loadLog()}
-              />
-            )}
-
-            {tab === 'branding' &&
-              (settings === null && settingsLoading ? (
-                <div className="h-96 animate-pulse rounded-2xl border border-black/5 bg-white" aria-label="Loading branding" />
-              ) : settings === null ? (
-                loadFailed('The branding could not be read', settingsError, () => void loadSettings(), settingsLoading)
-              ) : (
-                <BrandingForm settings={settings} onSaved={setSettings} />
-              ))}
+              {tab === 'branding' &&
+                settings === null &&
+                (settingsLoading ? (
+                  <div className="h-96 animate-pulse rounded-2xl border border-black/5 bg-white" aria-label="Loading branding" />
+                ) : (
+                  loadFailed('The branding could not be read', settingsError, () => void loadSettings(), settingsLoading)
+                ))}
+              {/* Kept mounted and only hidden on the other tabs, so an unsaved branding draft
+                  survives a look at the templates or the outbox. */}
+              {settings !== null && (
+                <div hidden={tab !== 'branding'}>
+                  <BrandingForm settings={settings} onSaved={setSettings} />
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

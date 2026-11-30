@@ -31,6 +31,12 @@ function parseUrl(url: string): URL | null {
   }
 }
 
+/** Whether a URL resolves to an http(s) address. A relative URL resolves against this page, so it counts. */
+function isHttpUrl(url: string): boolean {
+  const parsed = parseUrl(url.trim());
+  return !!parsed && (parsed.protocol === 'https:' || parsed.protocol === 'http:');
+}
+
 function isSameOriginUrl(url: string): boolean {
   if (isDataUrl(url) || isBlobUrl(url)) return true;
   if (typeof window === 'undefined') return url.startsWith('/');
@@ -176,6 +182,9 @@ export function downloadRoute(url: string, filename: string): DownloadRoute {
   const href = url.trim();
   if (isSupabasePublicUrl(href)) return { kind: 'attachment', href: supabaseDownloadUrl(href, filename), filename };
   if (isSameOriginUrl(href)) return { kind: 'link', href, filename };
+  // Anything that is not http(s) (javascript:, a custom scheme) stays a plain link, where React
+  // refuses a javascript: href; the fetch route's fallback navigates by script and would not.
+  if (!isHttpUrl(href)) return { kind: 'link', href, filename };
   return { kind: 'fetch', href, filename };
 }
 
@@ -218,6 +227,8 @@ export async function downloadThroughBlob(url: string, filename: string): Promis
  * tab instead, which beats a button that silently does nothing.
  */
 export function openInNewTab(url: string): void {
+  // Navigating by script skips the checks React makes on an href, so only http(s) gets through.
+  if (!isHttpUrl(url)) return;
   const opened = window.open('', '_blank');
   if (!opened) {
     window.location.assign(url);

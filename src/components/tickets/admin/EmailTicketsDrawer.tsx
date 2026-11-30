@@ -31,6 +31,8 @@ interface EmailTicketsProps {
   /** `ok` is false when anything failed or sending stopped early. */
   onSent: (summary: string, ok: boolean) => void;
   onConnection: (connection: MailConnection) => void;
+  /** True while a send run is going, so the page can keep the drawer open until it ends. */
+  onBusyChange: (busy: boolean) => void;
 }
 
 interface Outcome {
@@ -48,6 +50,7 @@ function EmailTicketsContent({
   latestMail,
   onSent,
   onConnection,
+  onBusyChange,
 }: EmailTicketsProps) {
   const [connection, setConnection] = useState<MailConnection | null>(null);
   const [checks, setChecks] = useState(0);
@@ -109,6 +112,9 @@ function EmailTicketsContent({
 
     setOutcome(null);
     setProgress({ done: 0, total: eligible.length });
+    // The page keeps the drawer open until this ends. The loop cannot throw: each batch's
+    // failure is caught and ends the run, so the flag always comes back down.
+    onBusyChange(true);
 
     for (let start = 0; start < eligible.length; start += BATCH) {
       const batch = eligible.slice(start, start + BATCH);
@@ -128,6 +134,8 @@ function EmailTicketsContent({
       }
       setProgress({ done: Math.min(start + batch.length, eligible.length), total: eligible.length });
     }
+
+    onBusyChange(false);
 
     setOutcome(result);
     const parts = [`${plural(result.sent, 'ticket')} emailed`];

@@ -7,7 +7,7 @@ import { formatTicketCode, ticketUrl } from '@/config/site';
 import { mailService, renderForTicket, type RenderedMail } from '@/services/mailService';
 import { copyImageToClipboard, copyRichText, copyText, downloadBlob, ticketQrBlob, ticketQrDataUrl } from '@/utils/qr';
 import type { MailConnection, MailLogEntry, MailSettings, MailTemplate, Ticket } from '@/types';
-import { DEFAULT_TEMPLATES } from '../../../../supabase/functions/_shared/mailTemplate';
+import { DEFAULT_TEMPLATES, usesAnswerPlaceholders } from '../../../../supabase/functions/_shared/mailTemplate';
 import { MailStatePill } from './TicketPills';
 import { actionBtn, pickTemplateId, primaryBtn, toolBtn } from './ticketAdmin';
 
@@ -96,13 +96,36 @@ function ShareContent({
     };
   }, [code]);
 
-  const { attendeeName, attendeeEmail } = ticket;
+  const { attendeeName, attendeeEmail, responseId } = ticket;
+
+  /*
+   * A template that quotes the registration ({{answer:Label}}) needs its answers, the same ones
+   * the emailed version is filled from. Read only when the template asks for them; until they
+   * arrive (or if they cannot be read) those blanks stay empty rather than holding up the copy.
+   */
+  const wantsAnswers = !!responseId && usesAnswerPlaceholders(template);
+  const [answers, setAnswers] = useState<{ responseId: string; values: Record<string, string> } | null>(null);
+  useEffect(() => {
+    if (!wantsAnswers || !responseId) return;
+    let alive = true;
+    mailService
+      .answersForResponse(responseId)
+      .then((values) => {
+        if (alive) setAnswers({ responseId, values });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [wantsAnswers, responseId]);
+  const answerValues = wantsAnswers && answers?.responseId === responseId ? answers.values : undefined;
+
   useEffect(() => {
     let alive = true;
     const person = { code, attendeeName, attendeeEmail };
     Promise.all([
-      renderForTicket(template, settings, person, formTitle, { withQr: true }),
-      renderForTicket(template, settings, person, formTitle, { withQr: false }),
+      renderForTicket(template, settings, person, formTitle, { withQr: true, answers: answerValues }),
+      renderForTicket(template, settings, person, formTitle, { withQr: false, answers: answerValues }),
     ])
       .then(([preview, plain]) => {
         if (!alive) return;
@@ -115,7 +138,7 @@ function ShareContent({
     return () => {
       alive = false;
     };
-  }, [template, templateKey, settings, code, attendeeName, attendeeEmail, formTitle]);
+  }, [template, templateKey, settings, code, attendeeName, attendeeEmail, formTitle, answerValues]);
 
   // Links in the preview open in a new tab instead of inside the little frame.
   const previewDoc = useMemo(

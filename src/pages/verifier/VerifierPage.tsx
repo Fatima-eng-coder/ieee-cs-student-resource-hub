@@ -95,7 +95,9 @@ export default function VerifierPage() {
 
   const [checking, setChecking] = useState(false);
   const [outcome, setOutcome] = useState<GateOutcome | null>(null);
-  const [correcting, setCorrecting] = useState<GateSettableStatus | null>(null);
+  // Which card the correction belongs to: the guard may press Next before it settles, and its
+  // spinner, sound and error must not land on the next person's card.
+  const [correcting, setCorrecting] = useState<{ id: number; status: GateSettableStatus } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [recent, setRecent] = useState<RecentScan[]>([]);
   const [stats, setStats] = useState<{ formId: string; counts: TicketCounts } | null>(null);
@@ -299,7 +301,11 @@ export default function VerifierPage() {
       let fresh: string | null = null;
 
       for (const value of values) {
-        const code = normalizeTicketCode(value);
+        const raw = value.trim();
+        // A link is a ticket only if it ends in /t/<code>; any other URL (a poster, a menu) is
+        // skipped even when its last path segment happens to look like a code.
+        if (raw.includes('/') && !/\/t\/[^/?#]+(?:[?#].*)?$/.test(raw)) continue;
+        const code = normalizeTicketCode(raw);
         if (!isTicketCode(code)) continue;
         const last = seen.get(code);
         if (last !== undefined && now - last < REPEAT_WINDOW_MS) {
@@ -325,7 +331,9 @@ export default function VerifierPage() {
     if (!current) return;
     // Restart the window from now, not from the scan: the person is usually still holding the
     // phone up when the camera comes back.
-    seenRef.current.set(current.code, Date.now());
+    // An error never answered the ticket, so the same QR should be read again straight away.
+    if (current.verdict === 'error') seenRef.current.delete(current.code);
+    else seenRef.current.set(current.code, Date.now());
     showOutcome(null);
     setActionError(null);
     if (current.source === 'typed') window.setTimeout(() => manualInputRef.current?.focus(), 0);
@@ -343,7 +351,7 @@ export default function VerifierPage() {
       const current = outcomeRef.current;
       if (!session || !current?.ticket) return;
       const generation = generationRef.current;
-      setCorrecting(status);
+      setCorrecting({ id: current.id, status });
       setActionError(null);
       try {
         const ticket = await gateService.setStatus(session, current.ticket.id, status);
@@ -351,7 +359,7 @@ export default function VerifierPage() {
         const verdict = verdictForStatus(status);
         if (outcomeRef.current?.id === current.id) showOutcome({ ...current, ticket, verdict });
         setRecent((list) => list.map((scan) => (scan.id === current.id ? { ...scan, verdict } : scan)));
-        signalGate(status === 'present' ? 'success' : 'tick');
+        if (outcomeRef.current?.id === current.id) signalGate(status === 'present' ? 'success' : 'tick');
         void loadStats();
       } catch (cause) {
         if (generation !== generationRef.current) return;
@@ -359,10 +367,11 @@ export default function VerifierPage() {
           sessionLost();
           return;
         }
+        if (outcomeRef.current?.id !== current.id) return;
         setActionError(messageOf(cause));
         signalGate('failure');
       } finally {
-        if (generation === generationRef.current) setCorrecting(null);
+        if (generation === generationRef.current) setCorrecting((c) => (c?.id === current.id ? null : c));
       }
     },
     [session, sessionLost, showOutcome, loadStats]
@@ -429,7 +438,7 @@ export default function VerifierPage() {
 
   return (
     <div className="min-h-dvh bg-ieee-ink text-white">
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-ieee-ink/95 backdrop-blur">
+      <header inert={outcome !== null} className="sticky top-0 z-30 border-b border-white/10 bg-ieee-ink/95 backdrop-blur">
         <div className="mx-auto flex w-full max-w-lg items-center gap-3 px-4 py-3">
           <BrandLogo className="h-9 w-9 shrink-0" />
           <div className="min-w-0 flex-1">
@@ -475,7 +484,7 @@ export default function VerifierPage() {
         )}
       </header>
 
-      <main className="mx-auto flex w-full max-w-lg flex-col gap-4 px-4 pb-12 pt-4">
+      <main inert={outcome !== null} className="mx-auto flex w-full max-w-lg flex-col gap-4 px-4 pb-12 pt-4">
         {!online && (
           <p role="alert" className="flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/15 px-4 py-3 text-sm text-rose-100">
             <WifiOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -518,7 +527,7 @@ export default function VerifierPage() {
           key={outcome.id}
           outcome={outcome}
           eventTitle={activeForm?.title ?? ''}
-          correcting={correcting}
+          correcting={correcting?.id === outcome.id ? correcting.status : null}
           actionError={actionError}
           onNext={advance}
           onRetry={retry}
