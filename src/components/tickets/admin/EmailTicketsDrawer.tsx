@@ -170,7 +170,7 @@ function EmailTicketsContent({
           <p className="mt-2">You can still get every ticket out today from your own inbox:</p>
           <ul className="mt-1 list-disc space-y-1 pl-5">
             <li>
-              Press <span className="font-semibold">Share</span> on a ticket to copy its message and QR, or open it straight in
+              Press <span className="font-semibold">Send</span> on a ticket to copy its message and QR, or open it straight in
               Gmail.
             </li>
             <li>Each copy is marked “Copied” in the table, so the team can see who has been looked after.</li>
@@ -272,7 +272,7 @@ function EmailTicketsContent({
             {outcome.sent > 0 && <div className={successBanner}>{plural(outcome.sent, 'ticket')} emailed.</div>}
             {outcome.stopped && (
               <div className={errorBanner}>
-                Sending stopped: {outcome.stopped} The ones counted above did go; the rest did not. Try again, or use Share for them.
+                Sending stopped: {outcome.stopped} The ones counted above did go; the rest did not. Try again, or send them one at a time with Send.
               </div>
             )}
             {outcome.failed.length > 0 && (
@@ -324,17 +324,18 @@ function EmailTicketsContent({
   );
 }
 
-/** "Email tickets" for the selected rows. */
+/** "Email tickets" for the selected rows, or for everyone still waiting for theirs. */
 export default function EmailTicketsDrawer({
   open,
   onClose,
+  subtitle,
   ...rest
-}: EmailTicketsProps & { open: boolean; onClose: () => void }) {
+}: EmailTicketsProps & { open: boolean; onClose: () => void; subtitle?: string }) {
   return (
     <AdminEditDrawer
       open={open}
       title="Email tickets"
-      subtitle={`${plural(rest.tickets.length, 'person', 'people')} selected`}
+      subtitle={subtitle ?? `${plural(rest.tickets.length, 'person', 'people')} selected`}
       onClose={onClose}
     >
       {open && <EmailTicketsContent {...rest} />}

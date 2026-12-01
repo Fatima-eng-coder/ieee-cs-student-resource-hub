@@ -482,7 +482,7 @@ export default function TicketShareDrawer({
   return (
     <AdminEditDrawer
       open={!!ticket}
-      title="Share ticket"
+      title="Send ticket"
       subtitle={ticket ? `${ticket.attendeeName || 'No name given'} · ${formatTicketCode(ticket.code)}` : undefined}
       onClose={onClose}
     >

@@ -15,6 +15,7 @@ import type {
   FormResponse,
   FormStatus,
   FormSubmitResult,
+  TicketDelivery,
 } from '@/types';
 
 /**
@@ -25,7 +26,7 @@ import type {
  */
 
 const formColumns =
-  'id,title,description,status,opens_at,closes_at,max_responses,show_remaining,is_default,created_by,created_at,updated_at,confirmation_email,confirmation_template_id,issue_tickets,ticket_template_id,cover_image_url,cover_image_path';
+  'id,title,description,status,opens_at,closes_at,max_responses,show_remaining,is_default,created_by,created_at,updated_at,confirmation_email,confirmation_template_id,issue_tickets,ticket_template_id,cover_image_url,cover_image_path,ticket_delivery';
 const pageColumns = 'id,form_id,title,description,sort_order';
 /**
  * Types whose answer is a typed string, and therefore the only ones a format can police.
@@ -80,6 +81,8 @@ interface FormRow {
   // Added by 20261201005000.
   cover_image_url?: string | null;
   cover_image_path?: string | null;
+  // Added by 20261201007000.
+  ticket_delivery?: string | null;
 }
 
 interface FormPageRow {
@@ -236,6 +239,7 @@ const toFormDef = (row: FormRow, pageRows: FormPageRow[], fieldRows: FormFieldRo
     confirmationEmail: Boolean(row.confirmation_email),
     confirmationTemplateId: row.confirmation_template_id ?? null,
     issueTickets: Boolean(row.issue_tickets),
+    ticketDelivery: row.ticket_delivery === 'manual' ? 'manual' : 'on_submit',
     ticketTemplateId: row.ticket_template_id ?? null,
     coverImageUrl: row.cover_image_url ?? null,
     coverImagePath: row.cover_image_path ?? null,
@@ -580,6 +584,7 @@ export interface CreateFormInput {
   confirmationEmail?: boolean;
   confirmationTemplateId?: string | null;
   issueTickets?: boolean;
+  ticketDelivery?: TicketDelivery;
   ticketTemplateId?: string | null;
   coverImageUrl?: string | null;
   coverImagePath?: string | null;
@@ -822,6 +827,7 @@ export const formsService = {
         confirmation_email: input.confirmationEmail ?? false,
         confirmation_template_id: input.confirmationTemplateId ?? null,
         issue_tickets: input.issueTickets ?? false,
+        ticket_delivery: input.ticketDelivery ?? 'on_submit',
         ticket_template_id: input.ticketTemplateId ?? null,
         cover_image_url: input.coverImageUrl || null,
         cover_image_path: input.coverImageUrl ? (input.coverImagePath ?? null) : null,
@@ -853,6 +859,7 @@ export const formsService = {
     if (patch.confirmationEmail !== undefined) payload.confirmation_email = Boolean(patch.confirmationEmail);
     if (patch.confirmationTemplateId !== undefined) payload.confirmation_template_id = patch.confirmationTemplateId;
     if (patch.issueTickets !== undefined) payload.issue_tickets = Boolean(patch.issueTickets);
+    if (patch.ticketDelivery !== undefined) payload.ticket_delivery = patch.ticketDelivery === 'manual' ? 'manual' : 'on_submit';
     if (patch.ticketTemplateId !== undefined) payload.ticket_template_id = patch.ticketTemplateId;
     // The address and its path travel together: a cover removed in the builder clears both.
     if (patch.coverImageUrl !== undefined) {
@@ -1083,10 +1090,16 @@ export const formsService = {
 
     responseCounts.set(formId, (responseCounts.get(formId) ?? 0) + 1);
 
-    const result = (data ?? {}) as { response_id?: string; ticket_code?: string | null; confirmation?: string | null };
+    const result = (data ?? {}) as {
+      response_id?: string;
+      ticket_code?: string | null;
+      ticket_later?: boolean | null;
+      confirmation?: string | null;
+    };
     const submitted: FormSubmitResult = {
       responseId: result.response_id ?? '',
       ticketCode: result.ticket_code ?? null,
+      ticketLater: result.ticket_later === true,
       confirmation: result.confirmation === 'queued' || result.confirmation === 'skipped' ? result.confirmation : null,
     };
 

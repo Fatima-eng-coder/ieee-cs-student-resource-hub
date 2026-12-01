@@ -89,6 +89,8 @@ const RegistrationTicket = lazy<ComponentType<TicketProps>>(loadRegistrationTick
 /** What the success screen needs once a response is in. */
 interface Submitted {
   ticketCode: string | null;
+  /** A ticket was made, but the team sends it later (a paid event, checked first). */
+  ticketLater: boolean;
   confirmation: FormSubmitResult['confirmation'];
   attendeeName: string;
   /** Where the confirmation is going, as far as this page can tell; '' when it cannot. */
@@ -241,9 +243,11 @@ export default function FormFillPage() {
 
   // Fetched while the form is being filled in, so the ticket appears the moment it is issued
   // instead of after one more download over whatever signal the student has.
+  // Only for a form that shows the ticket on this screen: one that sends tickets later never does.
+  const ticketOnScreen = Boolean(form?.issueTickets) && form?.ticketDelivery !== 'manual';
   useEffect(() => {
-    if (form?.issueTickets) void loadRegistrationTicket();
-  }, [form?.issueTickets]);
+    if (ticketOnScreen) void loadRegistrationTicket();
+  }, [ticketOnScreen]);
 
   const fieldLabels = useMemo(() => {
     const map: Record<string, string> = {};
@@ -448,6 +452,7 @@ export default function FormFillPage() {
       const typedEmail = answerFrom(sources.email, canonical);
       setSubmitted({
         ticketCode: result.ticketCode,
+        ticketLater: result.ticketLater,
         confirmation: result.confirmation,
         // No fallback to the account name: the ticket stores only the answer to the name
         // question, and the pass shown here must match the one the ticket link opens later.
@@ -549,8 +554,16 @@ export default function FormFillPage() {
         ) : done ? (
           <div ref={successRef} className="scroll-mt-24">
             <SuccessState
-              title="Response submitted!"
-              description={`Thanks — your response has been recorded. The IEEE CS team will see it.${emailLine ? ` ${emailLine}` : ''}`}
+              title={submitted?.ticketLater ? 'You’re registered!' : 'Response submitted!'}
+              description={
+                submitted?.ticketLater
+                  ? // The ticket exists but is the team's to hand over -- after checking a payment, say --
+                    // so the person is told to expect it rather than shown it.
+                    `Thanks — your registration has been received.${emailLine ? ` ${emailLine}` : ''} Your ticket will be emailed to you${
+                      submitted.email ? ` at ${submitted.email}` : ''
+                    } separately, once the IEEE CS team has confirmed your registration.`
+                  : `Thanks — your response has been recorded. The IEEE CS team will see it.${emailLine ? ` ${emailLine}` : ''}`
+              }
               action={
                 <Link to="/forms" className="rounded-lg bg-ieee-orange px-5 py-2.5 text-sm font-semibold text-white hover:bg-ieee-orange-dark">
                   Back to Forms

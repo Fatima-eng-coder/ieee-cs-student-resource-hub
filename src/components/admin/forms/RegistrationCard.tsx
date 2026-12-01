@@ -11,8 +11,8 @@ import {
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
-import type { FormPage, MailTemplate, MailTemplateKind } from '@/types';
-import { MAIL_PLACEHOLDERS, mailService } from '@/services/mailService';
+import type { FormPage, MailTemplate, MailTemplateKind, TicketDelivery } from '@/types';
+import { MAIL_PLACEHOLDERS, bodyCarriesTicket, mailService } from '@/services/mailService';
 import { PERSON_ROLES, PERSON_ROLE_LABEL, resolveRoleSources, type PersonRole } from '@/components/admin/forms/personRoles';
 
 /**
@@ -31,9 +31,24 @@ export interface RegistrationSettings {
   /** '' while no template is chosen. */
   confirmationTemplateId: string;
   issueTickets: boolean;
+  /** When each ticket reaches the person; kept while tickets are off. */
+  ticketDelivery: TicketDelivery;
   /** '' while no template is chosen. */
   ticketTemplateId: string;
 }
+
+const DELIVERY_OPTIONS: { value: TicketDelivery; label: string; hint: string }[] = [
+  {
+    value: 'on_submit',
+    label: 'Straight away',
+    hint: 'Shown on screen the moment they submit, and sent with the confirmation email. Best for free events.',
+  },
+  {
+    value: 'manual',
+    label: 'Later, when you send it',
+    hint: 'The ticket is made as they register but kept back. Send it from the Tickets page, one person at a time or everyone at once, whenever you are ready, even while the form is still open. Best for paid events, where you check each payment first.',
+  },
+];
 
 const KIND_ORDER: MailTemplateKind[] = ['confirmation', 'ticket', 'general'];
 
@@ -197,13 +212,25 @@ export default function RegistrationCard({
   const mailing = value.confirmationEmail || value.issueTickets;
   const email = sources.email;
 
-  // A confirmation template written for ticketed events, chosen on a form that issues none: the
-  // ticket parts render empty, which is worth a word before someone wonders where the QR went.
+  // Whether the confirmation hands over the ticket: only when tickets are on and go out straight
+  // away. The database and the send-mail function decide the same way; this only explains it.
+  const ticketInConfirmation = value.issueTickets && value.ticketDelivery === 'on_submit';
+  const ticketsLater = value.issueTickets && value.ticketDelivery === 'manual';
+
+  // A confirmation template written for ticketed events, on a form whose confirmation carries no
+  // ticket: the ticket parts render empty, which is worth a word before someone wonders where the
+  // QR went.
   const confirmationTemplate = templates?.find((template) => template.id === value.confirmationTemplateId) ?? null;
   const ticketlessTemplate =
     confirmationTemplate &&
-    !value.issueTickets &&
+    !ticketInConfirmation &&
     (TICKET_PLACEHOLDER.test(confirmationTemplate.subject) || TICKET_PLACEHOLDER.test(confirmationTemplate.body))
+      ? confirmationTemplate
+      : null;
+  // The other way round: the confirmation carries the ticket, and its template has no place for
+  // it, so the send-mail function adds it at the end (withTicketBlock).
+  const ticketAppended =
+    confirmationTemplate && ticketInConfirmation && value.confirmationEmail && !bodyCarriesTicket(confirmationTemplate)
       ? confirmationTemplate
       : null;
 
@@ -297,8 +324,9 @@ export default function RegistrationCard({
             )}
             {ticketlessTemplate && (
               <Notice tone="info">
-                {quoted(ticketlessTemplate.name)} has a place for a ticket, but this form does not issue tickets, so
-                that part is left out of the email.
+                {quoted(ticketlessTemplate.name)} has a place for a ticket, but{' '}
+                {value.issueTickets ? 'this form sends tickets later' : 'this form does not issue tickets'}, so that
+                part is left out of the email.
               </Notice>
             )}
           </div>
@@ -325,18 +353,72 @@ export default function RegistrationCard({
               every registration
             </label>
             <p id="registration-tickets-hint" className="mt-0.5 text-xs text-slate-500">
-              Once you save, everyone who registers gets a ticket code and QR. Security staff scan it at the door on
-              the verifier page.
+              Once you save, a ticket code and QR is made for everyone who registers. Security staff scan it at the
+              door on the verifier page.
             </p>
           </div>
         </div>
 
         {value.issueTickets && (
-          <div className="mt-3 flex flex-col gap-2 sm:pl-7">
+          <div className="mt-3 flex flex-col gap-3 sm:pl-7">
+            <fieldset>
+              <legend className="text-xs font-semibold text-slate-600">When does each person get their ticket?</legend>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {DELIVERY_OPTIONS.map((option) => {
+                  const checked = value.ticketDelivery === option.value;
+                  return (
+                    <label
+                      key={option.value}
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2.5 transition focus-within:ring-2 focus-within:ring-ieee-orange/30 ${
+                        checked ? 'border-ieee-orange bg-orange-50/60' : 'border-slate-200 bg-white hover:border-ieee-orange/40'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="ticket-delivery"
+                        value={option.value}
+                        checked={checked}
+                        onChange={() => onChange({ ticketDelivery: option.value })}
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-ieee-orange"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold text-slate-700">{option.label}</span>
+                        <span className="mt-0.5 block text-xs text-slate-500">{option.hint}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {ticketInConfirmation && !value.confirmationEmail && (
+              <Notice tone="warn">
+                The confirmation email is off, so the ticket is only shown on screen after they submit. Turn on the
+                confirmation email above to send it to them as well.
+              </Notice>
+            )}
+            {ticketAppended && (
+              <Notice tone="info">
+                {quoted(ticketAppended.name)} has no place for the ticket, so the QR is added at the end of the
+                confirmation email. Put {'{{ticket_qr}}'} on a line of its own in the template to choose where it goes.
+              </Notice>
+            )}
+            {ticketsLater && (
+              <Notice tone="info">
+                Nobody sees their ticket until you send it{value.confirmationEmail ? ', and the confirmation email goes without it' : ''}.
+                Cancel the ticket of anyone you turn away, so it does not work at the door and sending to everyone
+                skips them.
+              </Notice>
+            )}
+
             <TemplatePicker
               id="ticket-template"
               label="Template used when emailing tickets"
-              hint="Tickets are emailed from the Tickets page, never automatically. A confirmation email can also carry the QR."
+              hint={
+                ticketsLater
+                  ? 'Used when you send tickets from the Tickets page. The ticket is always included, even if the template has no place for it.'
+                  : 'Used when you email tickets from the Tickets page, for example to send one again.'
+              }
               value={value.ticketTemplateId}
               onChange={(ticketTemplateId) => onChange({ ticketTemplateId })}
               templates={templates}

@@ -72,6 +72,7 @@ const noRegistration: RegistrationSettings = {
   confirmationEmail: false,
   confirmationTemplateId: '',
   issueTickets: false,
+  ticketDelivery: 'on_submit',
   ticketTemplateId: '',
 };
 
@@ -144,6 +145,7 @@ export default function FormBuilderPage() {
             confirmationEmail: Boolean(f.confirmationEmail),
             confirmationTemplateId: f.confirmationTemplateId ?? '',
             issueTickets: Boolean(f.issueTickets),
+            ticketDelivery: f.ticketDelivery === 'manual' ? 'manual' : 'on_submit',
             ticketTemplateId: f.ticketTemplateId ?? '',
           });
           setCoverUrl(f.coverImageUrl ?? '');
@@ -421,6 +423,8 @@ export default function FormBuilderPage() {
         // the switch is on.
         confirmationTemplateId: registration.confirmationTemplateId || null,
         issueTickets: registration.issueTickets,
+        // Kept while tickets are off, like the template ids, so switching them back on restores it.
+        ticketDelivery: registration.ticketDelivery,
         ticketTemplateId: registration.ticketTemplateId || null,
       };
       if (editing) {

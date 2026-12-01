@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Ban, CircleDashed, History, Pencil, RotateCcw, Share2, Trash2, UserCheck, UserX } from 'lucide-react';
+import { Ban, CircleDashed, History, Pencil, RotateCcw, Send, Trash2, UserCheck, UserX } from 'lucide-react';
 import Avatar from '@/components/ui/Avatar';
 import { formatTicketCode } from '@/config/site';
 import type { MailLogEntry, Ticket, TicketStatus } from '@/types';
@@ -273,7 +273,7 @@ export default function TicketList({
                           <QuickStatus ticket={ticket} busy={busy} layout="icons" onSetStatus={handlers.onSetStatus} />
                         )}
                         <button type="button" className={`${actionBtn} h-8`} onClick={() => handlers.onShare(ticket)}>
-                          <Share2 className="h-3.5 w-3.5" /> Share
+                          <Send className="h-3.5 w-3.5" /> Send
                         </button>
                         <TicketActionsMenu label={`More actions for ${displayName(ticket)}`} items={menuItems(ticket, handlers)} />
                       </div>
@@ -342,7 +342,7 @@ export default function TicketList({
                   <MailStatePill entry={latestMail.get(ticket.id)} />
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button type="button" className={`${actionBtn} h-8`} onClick={() => handlers.onShare(ticket)}>
-                      <Share2 className="h-3.5 w-3.5" /> Share
+                      <Send className="h-3.5 w-3.5" /> Send
                     </button>
                     <TicketActionsMenu label={`More actions for ${displayName(ticket)}`} items={menuItems(ticket, handlers)} />
                   </div>

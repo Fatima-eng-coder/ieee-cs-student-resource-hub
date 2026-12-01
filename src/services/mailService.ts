@@ -5,6 +5,7 @@ import {
   DEFAULT_TEMPLATES,
   answersByLabel,
   renderMail,
+  withTicketBlock,
   type MailBranding,
   type MailContext,
   type RenderedMail,
@@ -30,7 +31,7 @@ import type {
  */
 
 export type { MailBranding, MailContext, RenderedMail };
-export { MAIL_PLACEHOLDERS } from '../../supabase/functions/_shared/mailTemplate';
+export { MAIL_PLACEHOLDERS, bodyCarriesTicket } from '../../supabase/functions/_shared/mailTemplate';
 
 const templateColumns = 'id,name,kind,subject,body,updated_at';
 const settingsColumns = 'sender_name,reply_to,logo_url,accent_color,footer_text,updated_at';
@@ -118,7 +119,9 @@ export async function renderForTicket(
     answers: options.answers,
     date: mailDate(),
   };
-  return renderMail(template, brandingFrom(settings), context);
+  // As the send-mail function does for a ticket email: the message carries the ticket whichever
+  // template was picked, so what is copied out here matches what Send would have emailed.
+  return renderMail(withTicketBlock(template), brandingFrom(settings), context);
 }
 
 export interface SendResult {

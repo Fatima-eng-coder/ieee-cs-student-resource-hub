@@ -111,6 +111,26 @@ export function latestMailByTicket(log: MailLogEntry[]): Map<string, MailLogEntr
 }
 
 /**
+ * The tickets that have been sent to their holder, or are on their way: a ticket email sent, or
+ * copied out to send by hand, and a confirmation that carried the ticket (on a form that hands
+ * tickets over as people register; a form that sends them later queues confirmations without one).
+ *
+ * Every entry counts, not just the newest: a ticket that went out on Monday and then failed on a
+ * resend on Tuesday has still reached its holder. One queued or being sent counts as well, so the
+ * same person is not sent theirs twice while the first is still going out. Test sends never count.
+ */
+export function ticketsSentOut(log: MailLogEntry[]): Set<string> {
+  const sent = new Set<string>();
+  for (const entry of log) {
+    if (!entry.ticketId || entry.kind === 'test') continue;
+    if (entry.status === 'sent' || entry.status === 'copied' || entry.status === 'queued' || entry.status === 'sending') {
+      sent.add(entry.ticketId);
+    }
+  }
+  return sent;
+}
+
+/**
  * Whether a ticket matches what was typed in the search box: part of the name or email, or part
  * of the code however it was typed -- with or without dashes, in lower case, or with an O for a
  * zero, exactly as the gate reads codes. The code is only tried from four characters on, so a

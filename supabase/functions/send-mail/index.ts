@@ -31,7 +31,14 @@
 // @ts-types="@types/qrcode"
 import QRCode from 'qrcode';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { answersByLabel, renderMail, usesAnswerPlaceholders, type MailBranding, type RenderedMail } from '../_shared/mailTemplate.ts';
+import {
+  answersByLabel,
+  renderMail,
+  usesAnswerPlaceholders,
+  withTicketBlock,
+  type MailBranding,
+  type RenderedMail,
+} from '../_shared/mailTemplate.ts';
 
 // =============================================================================================
 // Configuration
@@ -173,6 +180,8 @@ interface FormRow {
   id: string;
   title: string;
   confirmation_template_id: string | null;
+  /** 'on_submit' or 'manual' (see 20261201007000_ticket_delivery.sql). */
+  ticket_delivery: string | null;
 }
 
 interface ResponseRow {
@@ -484,7 +493,7 @@ async function getTemplate(run: Run, id: string): Promise<TemplateRow | null> {
 async function getForm(run: Run, id: string | null): Promise<FormRow | null> {
   if (!id) return null;
   if (!run.forms.has(id)) {
-    const { data, error } = await run.db.from('forms').select('id,title,confirmation_template_id').eq('id', id).maybeSingle();
+    const { data, error } = await run.db.from('forms').select('id,title,confirmation_template_id,ticket_delivery').eq('id', id).maybeSingle();
     if (error) throw dbError('read the registration form', error);
     run.forms.set(id, (data as FormRow | null) ?? null);
   }
@@ -870,17 +879,26 @@ async function sendConfirmation(run: Run, row: LogRow): Promise<{ result: Confir
     const template = await getTemplate(run, templateId);
     if (!template) return skip('The confirmation template was deleted before this email was sent.');
 
-    const ticket = row.ticket_id
-      ? await getTicket(run, { id: row.ticket_id })
-      : row.response_id
-        ? await getTicket(run, { responseId: row.response_id })
-        : null;
+    // A confirmation carries the ticket only on a form that hands tickets over as people register.
+    // Read from the form as it is now, not from how the row was queued: a form switched to sending
+    // tickets by hand -- a paid event, where each payment is checked first -- must never have a
+    // ticket go out in a confirmation queued earlier or sent again from the Outbox. A form that
+    // cannot be read counts as "by hand"; a missing ticket is the mistake that can be put right.
+    const handsOverTicket = form?.ticket_delivery === 'on_submit';
+    const ticket = !handsOverTicket
+      ? null
+      : row.ticket_id
+        ? await getTicket(run, { id: row.ticket_id })
+        : row.response_id
+          ? await getTicket(run, { responseId: row.response_id })
+          : null;
     if (ticket?.status === 'cancelled') return skip('The ticket was cancelled before this email was sent.');
     const response = row.response_id && usesAnswerPlaceholders(template) ? await getResponse(run, row.response_id) : null;
     const name = cleanPersonName(row.to_name) || cleanPersonName(ticket?.attendee_name);
     const to = { email, name };
 
-    const mail = await render(run, template, to, form?.title ?? '', ticket?.code ?? null, answersByLabel(response));
+    // With a ticket, the email shows it even when the template has no place for it.
+    const mail = await render(run, ticket ? withTicketBlock(template) : template, to, form?.title ?? '', ticket?.code ?? null, answersByLabel(response));
     const delivery = await deliver(run, to, mail);
 
     if (delivery.ok) {
@@ -1077,7 +1095,8 @@ async function sendTicket(
 
   try {
     const form = await getForm(run, ticket.form_id);
-    const mail = await render(run, template, to, form?.title ?? '', ticket.code, answersByLabel(response));
+    // Sending a ticket is the point of this email, so it carries one whichever template was picked.
+    const mail = await render(run, withTicketBlock(template), to, form?.title ?? '', ticket.code, answersByLabel(response));
     const delivery = await deliver(run, to, mail);
 
     if (delivery.ok) {

@@ -126,6 +126,25 @@ export function usesAnswerPlaceholders(template: { subject: string; body: string
   return /\{\{\s*answer\s*:/i.test(`${template.subject}\n${template.body}`);
 }
 
+/** Whether a template's body hands over the ticket in any form: its QR, its code or its link. */
+export function bodyCarriesTicket(template: { body: string }): boolean {
+  return /\{\{\s*ticket_(?:qr|code|link)\s*\}\}/i.test(template.body);
+}
+
+/**
+ * The template with the ticket added at the end, when its body has no place for the ticket at all.
+ *
+ * For an email whose job is to deliver a ticket -- one sent from the Tickets page, or the
+ * confirmation of a form that hands tickets over as people register -- the decision that the
+ * ticket goes out was taken already, on the form or by pressing Send. A template written for
+ * something else (a general message picked from the list, a confirmation that predates tickets)
+ * must not quietly overrule it and send the person an email with no ticket in it.
+ */
+export function withTicketBlock<T extends { body: string }>(template: T): T {
+  if (bodyCarriesTicket(template)) return template;
+  return { ...template, body: `${template.body.trimEnd()}\n\n{{ticket_qr}}` };
+}
+
 function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] ?? '';
 }

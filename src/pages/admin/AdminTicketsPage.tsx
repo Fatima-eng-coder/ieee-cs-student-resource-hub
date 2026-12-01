@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ScanLine,
   Search,
+  Send,
   ShieldAlert,
   Ticket as TicketIcon,
   X,
@@ -39,6 +40,7 @@ import {
   successBanner,
   ticketCsvColumns,
   ticketMatches,
+  ticketsSentOut,
   type ActorNames,
 } from '@/components/tickets/admin/ticketAdmin';
 import { SITE_URL, formatTicketCode } from '@/config/site';
@@ -79,6 +81,15 @@ const FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'cancelled', label: TICKET_STATUS_LABEL.cancelled },
 ];
 
+/** Whether the ticket has been emailed (or copied out) to its holder. */
+type SentFilter = 'any' | 'unsent' | 'sent';
+
+const SENT_FILTERS: { value: SentFilter; label: string }[] = [
+  { value: 'any', label: 'Any' },
+  { value: 'unsent', label: 'Not sent yet' },
+  { value: 'sent', label: 'Sent' },
+];
+
 /** How a bulk change reads in the confirmation line. */
 const BULK_DONE: Record<'present' | 'absent' | 'pending', string> = {
   present: 'marked present',
@@ -106,6 +117,15 @@ const nameOf = (ticket: Ticket) => ticket.attendeeName.trim() || 'This person';
 
 const describe = (err: unknown, fallback: string) => (err instanceof Error && err.message ? err.message : fallback);
 
+const filterChip = (active: boolean) =>
+  `inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/60 ${
+    active
+      ? 'border-ieee-orange bg-ieee-orange text-white shadow-sm'
+      : 'border-black/10 bg-white text-slate-600 hover:border-ieee-orange/40 hover:text-ieee-orange'
+  }`;
+
+const chipCount = (active: boolean) => `rounded-full px-1.5 font-mono text-[10px] ${active ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`;
+
 function formLabel(form: FormDef): string {
   const notes = [form.issueTickets ? 'issues tickets' : '', form.status !== 'open' ? form.status : ''].filter(Boolean);
   return notes.length ? `${form.title} (${notes.join(', ')})` : form.title;
@@ -118,6 +138,8 @@ export default function AdminTicketsPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const formId = searchParams.get('form') ?? '';
+  /** ?ticket=<id> opens that ticket ready to send -- the Responses page links each row here. */
+  const ticketParam = searchParams.get('ticket');
 
   const [forms, setForms] = useState<FormDef[] | null>(null);
   const [formsError, setFormsError] = useState<string | null>(null);
@@ -140,6 +162,7 @@ export default function AdminTicketsPage() {
   const [working, setWorking] = useState<'issue' | 'bulk' | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sentFilter, setSentFilter] = useState<SentFilter>('any');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -147,7 +170,12 @@ export default function AdminTicketsPage() {
   const [shareId, setShareId] = useState<string | null>(null);
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Ticket | null>(null);
-  const [emailOpen, setEmailOpen] = useState(false);
+  /**
+   * Who "Email tickets" is for: the selected rows, or everyone still waiting for their ticket. That
+   * second list is fixed when the drawer opens, so it does not shrink under the admin's eyes as the
+   * first emails land and those people stop being "not sent yet".
+   */
+  const [emailFor, setEmailFor] = useState<{ kind: 'selected' } | { kind: 'unsent'; ids: ReadonlySet<string> } | null>(null);
   /** A bulk email run keeps going while the drawer is open; it cannot be closed or restarted until it ends. */
   const [mailing, setMailing] = useState(false);
   const [photoIndex, setPhotoIndex] = useState<number | null>(null);
@@ -311,9 +339,29 @@ export default function AdminTicketsPage() {
 
   const counts = useMemo(() => countTickets(tickets ?? []), [tickets]);
   const latestMail = useMemo(() => latestMailByTicket(log ?? []), [log]);
+  const sentOut = useMemo(() => ticketsSentOut(log ?? []), [log]);
+  // Still waiting for their ticket. A cancelled ticket is not waiting for anything: it is someone
+  // turned away, and sending to everyone must never reach them.
+  const unsent = useMemo(
+    () => (tickets ?? []).filter((ticket) => ticket.status !== 'cancelled' && !sentOut.has(ticket.id)),
+    [tickets, sentOut]
+  );
+  const sentCount = useMemo(() => (tickets ?? []).filter((ticket) => sentOut.has(ticket.id)).length, [tickets, sentOut]);
+  // With no email history read (yet, or at all) the filter is off: it would otherwise call every
+  // ticket unsent, and its buttons are hidden then, so it could not even be cleared.
+  const matchesSent = useCallback(
+    (ticket: Ticket) =>
+      sentFilter === 'any' ||
+      !log ||
+      (sentFilter === 'sent' ? sentOut.has(ticket.id) : ticket.status !== 'cancelled' && !sentOut.has(ticket.id)),
+    [sentFilter, sentOut, log]
+  );
   const rows = useMemo(
-    () => (tickets ?? []).filter((ticket) => (statusFilter === 'all' || ticket.status === statusFilter) && ticketMatches(ticket, query)),
-    [tickets, statusFilter, query]
+    () =>
+      (tickets ?? []).filter(
+        (ticket) => (statusFilter === 'all' || ticket.status === statusFilter) && matchesSent(ticket) && ticketMatches(ticket, query)
+      ),
+    [tickets, statusFilter, matchesSent, query]
   );
   // Only what is on screen: worked out against the filtered rows, so a selection made on another
   // form, or a ticket the filter or search now hides (or a gate moved out of it), is never acted on.
@@ -333,7 +381,25 @@ export default function AdminTicketsPage() {
   // this page re-renders on every check-in.
   const closePhoto = useCallback(() => setPhotoIndex(null), []);
 
+  // Opened from a link to one ticket: shown ready to send once the list is in, and the parameter
+  // dropped, so a refresh or the Back button does not open it again.
+  useEffect(() => {
+    if (!ticketParam || !tickets) return;
+    if (tickets.some((ticket) => ticket.id === ticketParam)) setShareId(ticketParam);
+    else setNotice({ tone: 'error', text: 'That ticket is not on this form any more. It may have been deleted.' });
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete('ticket');
+        return next;
+      },
+      { replace: true }
+    );
+  }, [ticketParam, tickets, setSearchParams]);
+
   const shareTicket = tickets?.find((ticket) => ticket.id === shareId) ?? null;
+  const emailTickets = emailFor?.kind === 'unsent' ? (tickets ?? []).filter((ticket) => emailFor.ids.has(ticket.id)) : selectedTickets;
+  const sendsLater = Boolean(selectedForm?.issueTickets) && selectedForm?.ticketDelivery === 'manual';
   const historyTicket = tickets?.find((ticket) => ticket.id === historyId) ?? null;
 
   const responseCount = registered && registered.formId === formId ? registered.count : null;
@@ -639,6 +705,38 @@ export default function AdminTicketsPage() {
             </p>
           )}
 
+          {sendsLater && selectedForm && (
+            <div className="mt-4 flex flex-col gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex gap-3">
+                <Send className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <p>
+                    <span className="font-semibold">You send this form&rsquo;s tickets.</span> Nobody sees their ticket until
+                    you send it: press <span className="font-semibold">Send</span> on a row for one person, or email everyone
+                    still waiting at once. Cancel anyone you turn away first, so they are skipped.
+                  </p>
+                  <p className="mt-1 text-xs text-sky-800">
+                    {tickets && log ? `${sentCount} sent · ${unsent.length} not sent yet · ` : tickets ? 'Checking which tickets were already sent… · ' : ''}
+                    <Link to={`/portal/forms/${selectedForm.id}/edit`} className="font-semibold underline hover:text-ieee-orange">
+                      Change this in the form builder
+                    </Link>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`${primaryBtn} shrink-0`}
+                // Never before the email history is read: without it everyone looks "not sent", and
+                // the people who already have their ticket would be sent it again.
+                disabled={!tickets || !log || unsent.length === 0 || mailing}
+                onClick={() => setEmailFor({ kind: 'unsent', ids: new Set(unsent.map((ticket) => ticket.id)) })}
+              >
+                <Mail className="h-4 w-4" />
+                {!log ? 'Email everyone not sent yet' : unsent.length === 0 ? 'Everyone has their ticket' : `Email the ${unsent.length} not sent yet`}
+              </button>
+            </div>
+          )}
+
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-black/5 pt-3">
             <Link to="/portal/verifiers" className={quietLink}>
               <ScanLine className="h-4 w-4" /> Gate Verifiers
@@ -713,29 +811,47 @@ export default function AdminTicketsPage() {
         ) : (
           <section aria-label="Tickets" className="flex flex-col gap-3">
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-              <div role="group" aria-label="Show tickets by status" className="flex flex-wrap gap-2">
-                {FILTERS.map((filter) => {
-                  const count = filter.value === 'all' ? tickets.length : counts[filter.value];
-                  const active = statusFilter === filter.value;
-                  return (
-                    <button
-                      key={filter.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setStatusFilter(filter.value)}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/60 ${
-                        active
-                          ? 'border-ieee-orange bg-ieee-orange text-white shadow-sm'
-                          : 'border-black/10 bg-white text-slate-600 hover:border-ieee-orange/40 hover:text-ieee-orange'
-                      }`}
-                    >
-                      {filter.label}
-                      <span className={`rounded-full px-1.5 font-mono text-[10px] ${active ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-col gap-2">
+                <div role="group" aria-label="Show tickets by status" className="flex flex-wrap gap-2">
+                  {FILTERS.map((filter) => {
+                    const count = filter.value === 'all' ? tickets.length : counts[filter.value];
+                    const active = statusFilter === filter.value;
+                    return (
+                      <button
+                        key={filter.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setStatusFilter(filter.value)}
+                        className={filterChip(active)}
+                      >
+                        {filter.label}
+                        <span className={chipCount(active)}>{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {/* Only with the email history read: without it every ticket would count as unsent. */}
+                {log && (
+                  <div role="group" aria-label="Show tickets by whether they have been sent" className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-500">Ticket sent:</span>
+                    {SENT_FILTERS.map((filter) => {
+                      const count = filter.value === 'any' ? tickets.length : filter.value === 'sent' ? sentCount : unsent.length;
+                      const active = sentFilter === filter.value;
+                      return (
+                        <button
+                          key={filter.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setSentFilter(filter.value)}
+                          className={filterChip(active)}
+                        >
+                          {filter.label}
+                          <span className={chipCount(active)}>{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="relative xl:w-80 xl:shrink-0">
                 <label htmlFor="ticket-search" className="sr-only">
@@ -773,13 +889,14 @@ export default function AdminTicketsPage() {
             {rows.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-6 py-12 text-center">
                 <h3 className="font-display text-base font-bold text-slate-700">No tickets match</h3>
-                <p className="mt-1 text-sm text-slate-500">Try another search, or show every status.</p>
+                <p className="mt-1 text-sm text-slate-500">Try another search, or show every ticket.</p>
                 <button
                   type="button"
                   className={`${secondaryBtn} mt-4`}
                   onClick={() => {
                     setQuery('');
                     setStatusFilter('all');
+                    setSentFilter('any');
                   }}
                 >
                   Show all tickets
@@ -788,7 +905,7 @@ export default function AdminTicketsPage() {
             ) : (
               <TicketList
                 rows={rows}
-                resetKey={`${formId}|${statusFilter}|${query}`}
+                resetKey={`${formId}|${statusFilter}|${sentFilter}|${query}`}
                 selected={selected}
                 onToggle={toggle}
                 onToggleAll={toggleAll}
@@ -866,7 +983,7 @@ export default function AdminTicketsPage() {
                     type="button"
                     className={bulkPrimaryBtn}
                     disabled={mailing}
-                    onClick={() => setEmailOpen(true)}
+                    onClick={() => setEmailFor({ kind: 'selected' })}
                   >
                     <Mail className="h-3.5 w-3.5" /> Email tickets
                   </button>
@@ -906,12 +1023,13 @@ export default function AdminTicketsPage() {
       <TicketHistoryDrawer ticket={historyTicket} actors={people} onClose={() => setHistoryId(null)} />
 
       <EmailTicketsDrawer
-        open={emailOpen}
+        open={!!emailFor}
         onClose={() => {
-          if (!mailing) setEmailOpen(false);
+          if (!mailing) setEmailFor(null);
         }}
+        subtitle={emailFor?.kind === 'unsent' ? `Everyone not sent their ticket yet: ${plural(emailTickets.length, 'person', 'people')}` : undefined}
         onBusyChange={setMailing}
-        tickets={selectedTickets}
+        tickets={emailTickets}
         templates={templates}
         preferredTemplateId={selectedForm?.ticketTemplateId}
         latestMail={latestMail}

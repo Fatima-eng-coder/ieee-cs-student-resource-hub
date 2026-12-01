@@ -349,6 +349,8 @@ export interface FormDef {
   confirmationTemplateId?: string | null;
   /** Issue a QR ticket for every registration. */
   issueTickets?: boolean;
+  /** When an issued ticket reaches the person; read only while issueTickets is on. */
+  ticketDelivery?: TicketDelivery;
   /** The template used when tickets are emailed from the portal. */
   ticketTemplateId?: string | null;
   /** A poster or cover shown at the top of the form, in the event-images bucket under forms/. */
@@ -357,11 +359,21 @@ export interface FormDef {
   coverImagePath?: string | null;
 }
 
+/**
+ * When a registration's ticket reaches the person:
+ *   on_submit  on the thank-you screen and in the confirmation email, straight away;
+ *   manual     only when someone on the team sends it from the Tickets page (a paid event, where
+ *              each payment is checked first). The ticket itself is made at once either way.
+ */
+export type TicketDelivery = 'on_submit' | 'manual';
+
 /** What the public form gets back after a successful submission. */
 export interface FormSubmitResult {
   responseId: string;
-  /** Set when the form issues tickets. */
+  /** Set when the form hands its tickets over on submit. */
   ticketCode: string | null;
+  /** A ticket was made but is kept back until the team sends it. */
+  ticketLater: boolean;
   /** The confirmation email's state, or null when the form does not send one. */
   confirmation: 'queued' | 'skipped' | null;
 }

@@ -410,8 +410,10 @@ export default function FormResponsesPage() {
                 if (!ticket) return <span className="whitespace-nowrap text-xs text-slate-400">No ticket</span>;
                 return (
                   <Link
-                    to={`/portal/tickets?form=${formId}`}
-                    title="Open this form’s tickets"
+                    // Straight to this person's ticket, ready to send: the usual next step after
+                    // checking a registration here (a payment proof, say).
+                    to={`/portal/tickets?form=${formId}&ticket=${ticket.id}`}
+                    title="Open this ticket to send it"
                     className="group inline-flex items-center gap-2 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange/40"
                   >
                     <span className="whitespace-nowrap font-mono text-xs font-semibold text-slate-800 transition group-hover:text-ieee-orange">
