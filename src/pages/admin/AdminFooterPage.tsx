@@ -368,8 +368,9 @@ export default function AdminFooterPage() {
                     <Lock className="h-4 w-4 text-slate-400" /> Adding links is restricted
                   </h3>
                   <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                    Footer links can only be added, edited or removed by a content manager — the
-                    webmaster, chairperson, vice chairperson or general secretary. Your account can
+                    Footer links can only be added, edited or removed by a content manager — the web
+                    master, chairperson, vice chairperson, general secretary, operations manager or
+                    treasurer. Your account can
                     see the footer here but not change it. Ask one of them to make the change, or to
                     update your role under Users.
                   </p>

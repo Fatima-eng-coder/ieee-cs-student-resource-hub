@@ -1,13 +1,32 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Plus, Trash2, ArrowUp, ArrowDown, GripVertical, Loader2, Save, X, FileStack, Ticket } from 'lucide-react';
-import type { FormDef, FormField, FormFieldFormat, FormFieldType, FormPage, FormStatus } from '@/types';
+import { Plus, Trash2, ArrowUp, ArrowDown, GripVertical, Loader2, Save, X, FileStack, Ticket, ShieldAlert } from 'lucide-react';
+import {
+  CONTENT_MANAGER_ROLE_NAMES,
+  type FormDef,
+  type FormField,
+  type FormFieldFormat,
+  type FormFieldRole,
+  type FormFieldType,
+  type FormPage,
+  type FormStatus,
+} from '@/types';
 import { FORMAT_SPECS, FORM_FIELD_FORMATS } from '@/utils/formFormats';
 import { formsService } from '@/services/formsService';
+import { adminAuthService } from '@/services/adminAuthService';
 import { makeId } from '@/utils/storage';
 import { fromLocalInput, toLocalInput } from '@/utils/time';
 import { fieldTypeMeta, fieldTypeOrder } from '@/components/forms/fieldTypes';
 import AdminTopbar from '@/components/admin/AdminTopbar';
+import RegistrationCard, { type RegistrationSettings } from '@/components/admin/forms/RegistrationCard';
+import FieldRoleSelect from '@/components/admin/forms/FieldRoleSelect';
+import {
+  PERSON_ROLE_LABEL,
+  assignRole,
+  normaliseRoles,
+  withFittingRole,
+  type PersonRole,
+} from '@/components/admin/forms/personRoles';
 
 const newField = (): FormField => ({
   id: makeId('ff'),
@@ -47,10 +66,21 @@ const withinSavedWindow = (form: FormDef): boolean => {
   return true;
 };
 
+/** A new form sends nothing and issues nothing until an admin asks it to. */
+const noRegistration: RegistrationSettings = {
+  confirmationEmail: false,
+  confirmationTemplateId: '',
+  issueTickets: false,
+  ticketTemplateId: '',
+};
+
 export default function FormBuilderPage() {
   const { id } = useParams();
   const editing = Boolean(id);
   const navigate = useNavigate();
+  // The forms policies refuse anyone else on save, and mail_templates refuses them on read. Saying
+  // so up front beats letting someone build a whole form only to be turned away at the end.
+  const canManage = adminAuthService.canManageContent();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -77,9 +107,13 @@ export default function FormBuilderPage() {
   // The cap as stored, so a refusal read from the database can be told apart from one the
   // admin has since typed their way out of.
   const [savedLimit, setSavedLimit] = useState('');
+  const [registration, setRegistration] = useState<RegistrationSettings>(noRegistration);
+  // Where a role was taken from the last time one moved, so the question it landed on can say so.
+  // The summary card names every role's question too, but it sits far above a long form.
+  const [roleMove, setRoleMove] = useState<{ fieldId: string; role: PersonRole; from: string } | null>(null);
 
   useEffect(() => {
-    if (!editing) return;
+    if (!editing || !canManage) return;
     let alive = true;
 
     formsService
@@ -89,13 +123,20 @@ export default function FormBuilderPage() {
         if (f) {
           setTitle(f.title);
           setDescription(f.description);
-          setPages(f.pages.length ? f.pages : [newPage()]);
+          // Normalised on the way in, so the picker shows exactly what a save would store.
+          setPages(f.pages.length ? normaliseRoles(f.pages) : [newPage()]);
           setStatus(f.status);
           setOpensAt(toLocalInput(f.opensAt));
           setClosesAt(toLocalInput(f.closesAt));
           setLimit(f.maxResponses == null ? '' : String(f.maxResponses));
           setSavedLimit(f.maxResponses == null ? '' : String(f.maxResponses));
           setShowRemaining(Boolean(f.showRemaining));
+          setRegistration({
+            confirmationEmail: Boolean(f.confirmationEmail),
+            confirmationTemplateId: f.confirmationTemplateId ?? '',
+            issueTickets: Boolean(f.issueTickets),
+            ticketTemplateId: f.ticketTemplateId ?? '',
+          });
 
           // Seats describe the form as saved, not as it is being retyped above, so they are
           // read once here. A failure costs the readout only.
@@ -123,18 +164,33 @@ export default function FormBuilderPage() {
     return () => {
       alive = false;
     };
-  }, [editing, id]);
+  }, [editing, id, canManage]);
 
   // --- immutable nested updates ---
   const patchPage = (pid: string, patch: Partial<FormPage>) =>
     setPages((ps) => ps.map((p) => (p.id === pid ? { ...p, ...patch } : p)));
 
+  // A format change can take away the role a question had (an email-format short answer that
+  // stops being one is no longer an email), so the role is re-checked with every edit.
   const patchField = (pid: string, fid: string, patch: Partial<FormField>) =>
     setPages((ps) =>
       ps.map((p) =>
-        p.id === pid ? { ...p, fields: p.fields.map((f) => (f.id === fid ? { ...f, ...patch } : f)) } : p
+        p.id === pid
+          ? { ...p, fields: p.fields.map((f) => (f.id === fid ? withFittingRole({ ...f, ...patch }) : f)) }
+          : p
       )
     );
+
+  /** One question per role: choosing a role here takes it off whichever question had it. */
+  const setRole = (fid: string, role: FormFieldRole) => {
+    const { pages: next, previousHolder } = assignRole(pages, fid, role);
+    setPages(next);
+    setRoleMove(
+      previousHolder && role !== 'none'
+        ? { fieldId: fid, role, from: previousHolder.label.trim() || 'Untitled question' }
+        : null
+    );
+  };
 
   const addField = (pid: string) =>
     setPages((ps) => ps.map((p) => (p.id === pid ? { ...p, fields: [...p.fields, newField()] } : p)));
@@ -162,9 +218,10 @@ export default function FormBuilderPage() {
         p.id === pid
           ? {
               ...p,
+              // A new type can rule out the old role: an image question cannot be a name.
               fields: p.fields.map((f) =>
                 f.id === fid
-                  ? {
+                  ? withFittingRole({
                       ...f,
                       type,
                       options: needsOptions
@@ -175,7 +232,7 @@ export default function FormBuilderPage() {
                               { id: makeId('opt'), label: 'Option 2' },
                             ]
                         : undefined,
-                    }
+                    })
                   : f
               ),
             }
@@ -294,16 +351,19 @@ export default function FormBuilderPage() {
 
     setBusy(true);
     try {
-      // strip empty options
-      const clean = pages.map((p) => ({
-        ...p,
-        fields: p.fields.map((f) => ({
-          ...f,
-          options: fieldTypeMeta[f.type].hasOptions
-            ? (f.options ?? []).filter((o) => o.label.trim())
-            : undefined,
-        })),
-      }));
+      // strip empty options; roles are re-checked so the table never holds two questions
+      // claiming the same one, or a role a question's type cannot carry
+      const clean = normaliseRoles(
+        pages.map((p) => ({
+          ...p,
+          fields: p.fields.map((f) => ({
+            ...f,
+            options: fieldTypeMeta[f.type].hasOptions
+              ? (f.options ?? []).filter((o) => o.label.trim())
+              : undefined,
+          })),
+        }))
+      );
       const availability = {
         status,
         opensAt: fromLocalInput(opensAt),
@@ -313,13 +373,48 @@ export default function FormBuilderPage() {
         // Nothing to count down to without a cap; saving it true would be a lie on reload.
         showRemaining: capped && showRemaining,
       };
-      if (editing) await formsService.update(id!, { title, description, pages: clean, ...availability });
-      else await formsService.create({ title, description, pages: clean, ...availability });
+      const registrationSettings = {
+        confirmationEmail: registration.confirmationEmail,
+        // The template ids are kept even while their switch is off, so turning it back on later
+        // does not mean choosing the template all over again. The database only reads them when
+        // the switch is on.
+        confirmationTemplateId: registration.confirmationTemplateId || null,
+        issueTickets: registration.issueTickets,
+        ticketTemplateId: registration.ticketTemplateId || null,
+      };
+      if (editing) {
+        await formsService.update(id!, { title, description, pages: clean, ...availability, ...registrationSettings });
+      } else {
+        await formsService.create({ title, description, pages: clean, ...availability, ...registrationSettings });
+      }
       navigate('/portal/forms');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save the form.');
       setBusy(false);
     }
+  }
+
+  if (!canManage) {
+    return (
+      <>
+        <AdminTopbar title="Form Builder" />
+        <div className="p-4 sm:p-6">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-black/5 bg-white px-6 py-16 text-center shadow-[0_8px_30px_rgba(10,10,12,0.06)]">
+            <span className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-500">
+              <ShieldAlert className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <h3 className="font-display text-base font-bold text-slate-700">You do not have access</h3>
+            <p className="mt-1 max-w-md text-sm text-slate-500">
+              Forms collect what students write about themselves, so only {CONTENT_MANAGER_ROLE_NAMES} can build or
+              change them.
+            </p>
+            <Link to="/portal/forms" className="mt-4 inline-block text-sm font-semibold text-ieee-orange">
+              Back to Forms
+            </Link>
+          </div>
+        </div>
+      </>
+    );
   }
 
   if (loading) {
@@ -476,6 +571,14 @@ export default function FormBuilderPage() {
           </div>
         </div>
 
+        {/* confirmation email, tickets, and who each response belongs to */}
+        <RegistrationCard
+          value={registration}
+          onChange={(patch) => setRegistration((current) => ({ ...current, ...patch }))}
+          formId={editing ? id! : null}
+          pages={pages}
+        />
+
         {/* pages */}
         {pages.map((page, pi) => (
           <div key={page.id} className="mt-6">
@@ -626,16 +729,21 @@ export default function FormBuilderPage() {
                           </div>
                         )}
 
-                        <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
-                            <input
-                              type="checkbox"
-                              checked={field.required}
-                              onChange={(e) => patchField(page.id, field.id, { required: e.target.checked })}
-                              className="accent-ieee-orange"
-                            />
-                            Required
-                          </label>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-slate-100 pt-3">
+                          {/* Wraps on a phone: the role picker and the move buttons do not fit
+                              beside "Required" in 300px, and squeezing them hides the label. */}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={field.required}
+                                onChange={(e) => patchField(page.id, field.id, { required: e.target.checked })}
+                                className="accent-ieee-orange"
+                              />
+                              Required
+                            </label>
+                            <FieldRoleSelect field={field} onChange={(role) => setRole(field.id, role)} />
+                          </div>
                           <div className="flex items-center gap-1 text-slate-400">
                             <button onClick={() => moveField(page.id, field.id, -1)} className="rounded p-1 hover:bg-slate-100" aria-label="Move up">
                               <ArrowUp className="h-4 w-4" />
@@ -652,6 +760,13 @@ export default function FormBuilderPage() {
                             </button>
                           </div>
                         </div>
+
+                        {roleMove?.fieldId === field.id && field.role === roleMove.role && (
+                          <p role="status" className="mt-2 text-[11px] text-slate-500">
+                            {PERSON_ROLE_LABEL[roleMove.role]} was marked on &ldquo;{roleMove.from}&rdquo;. It is on
+                            this question now.
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>

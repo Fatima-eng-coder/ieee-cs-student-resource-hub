@@ -39,7 +39,9 @@ export type IconName =
   | 'compass'
   | 'message'
   | 'chart'
-  | 'shield';
+  | 'shield'
+  | 'ticket'
+  | 'scan';
 
 interface IconProps {
   name: IconName;
@@ -288,6 +290,18 @@ const paths: Record<IconName, React.ReactNode> = {
     </>
   ),
   shield: <path d="M12 3 4 6v6c0 4.5 3.4 7.9 8 9 4.6-1.1 8-4.5 8-9V6Z" />,
+  ticket: (
+    <>
+      <path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4Z" />
+      <path d="M13 6v2M13 11v2M13 16v2" />
+    </>
+  ),
+  scan: (
+    <>
+      <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+      <path d="M7 12h10" />
+    </>
+  ),
 };
 
 export default function Icon({ name, className = 'h-5 w-5' }: IconProps) {

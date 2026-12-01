@@ -282,6 +282,12 @@ export interface FormFieldOption {
   label: string;
 }
 
+/**
+ * What a question's answer IS, beyond its text: the person's name, their email address, or their
+ * photo. Tickets, the gate and confirmation emails read these; 'none' is every other question.
+ */
+export type FormFieldRole = 'none' | 'name' | 'email' | 'photo';
+
 export interface FormField {
   id: string;
   type: FormFieldType;
@@ -299,6 +305,8 @@ export interface FormField {
   format?: FormFieldFormat;
   /** For dropdown / radio / checkbox. */
   options?: FormFieldOption[];
+  /** Absent means 'none'. At most one field per role; the builder keeps it that way. */
+  role?: FormFieldRole;
 }
 
 export interface FormPage {
@@ -334,6 +342,22 @@ export interface FormDef {
   /** Whether students may see how many seats are left. */
   showRemaining?: boolean;
   createdBy?: string | null;
+  /** Email each person who submits, using confirmationTemplateId. */
+  confirmationEmail?: boolean;
+  confirmationTemplateId?: string | null;
+  /** Issue a QR ticket for every registration. */
+  issueTickets?: boolean;
+  /** The template used when tickets are emailed from the portal. */
+  ticketTemplateId?: string | null;
+}
+
+/** What the public form gets back after a successful submission. */
+export interface FormSubmitResult {
+  responseId: string;
+  /** Set when the form issues tickets. */
+  ticketCode: string | null;
+  /** The confirmation email's state, or null when the form does not send one. */
+  confirmation: 'queued' | 'skipped' | null;
 }
 
 /**
@@ -635,4 +659,147 @@ export const CONTENT_MANAGER_ROLES = [
   'vice_chairperson',
   'chairperson',
   'general_secretary',
+  'operations_manager',
+  'treasurer',
 ] as const satisfies readonly ProfileRole[];
+
+/** For sentences such as "only the web master, chairperson, ... can change this". */
+export const CONTENT_MANAGER_ROLE_NAMES =
+  'the web master, chairperson, vice chairperson, general secretary, operations manager or treasurer';
+
+// --- Tickets, the gate, and site mail ---------------------------------------
+
+export type TicketStatus = 'pending' | 'present' | 'absent' | 'cancelled';
+
+export interface Ticket {
+  id: string;
+  formId: string;
+  /** Null for a ticket added by hand. */
+  responseId: string | null;
+  /** Twelve characters, stored without separators; show it with formatTicketCode(). */
+  code: string;
+  attendeeName: string;
+  attendeeEmail: string;
+  photoUrl: string | null;
+  status: TicketStatus;
+  statusChangedAt: string | null;
+  statusChangedByUser: string | null;
+  statusChangedByVerifier: string | null;
+  note: string;
+  createdAt: string;
+}
+
+export interface TicketStatusChange {
+  id: number;
+  ticketId: string;
+  fromStatus: TicketStatus;
+  toStatus: TicketStatus;
+  byUser: string | null;
+  byVerifier: string | null;
+  changedAt: string;
+}
+
+export interface TicketCounts {
+  total: number;
+  present: number;
+  absent: number;
+  pending: number;
+  cancelled: number;
+}
+
+export interface VerifierAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  /** Null means every form that issues tickets. */
+  formIds: string[] | null;
+  isActive: boolean;
+  lockedUntil: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+/** A form the gate can work, as the verifier sees it. */
+export interface GateForm {
+  id: string;
+  title: string;
+}
+
+/** A ticket as the gate sees it: no email, but the photo for a face check. */
+export interface GateTicket {
+  id: string;
+  code: string;
+  formId: string;
+  formTitle: string;
+  attendeeName: string;
+  photoUrl: string | null;
+  status: TicketStatus;
+  statusChangedAt: string | null;
+  statusChangedBy: string | null;
+}
+
+export type GateCheckInResult =
+  | { result: 'admitted' | 'already_present' | 'cancelled' | 'wrong_event'; ticket: GateTicket }
+  | { result: 'not_found' }
+  | { result: 'not_allowed'; formTitle: string };
+
+export interface GateSession {
+  token: string;
+  expiresAt: string;
+  verifier: { id: string; username: string; displayName: string };
+  forms: GateForm[];
+}
+
+export interface PublicTicket {
+  code: string;
+  attendeeName: string;
+  status: TicketStatus;
+  statusChangedAt: string | null;
+  formTitle: string;
+}
+
+export type MailTemplateKind = 'confirmation' | 'ticket' | 'general';
+
+export interface MailTemplate {
+  id: string;
+  name: string;
+  kind: MailTemplateKind;
+  subject: string;
+  body: string;
+  updatedAt: string;
+}
+
+export interface MailSettings {
+  senderName: string;
+  replyTo: string;
+  logoUrl: string;
+  accentColor: string;
+  footerText: string;
+  updatedAt: string;
+}
+
+export type MailLogStatus = 'queued' | 'sending' | 'sent' | 'failed' | 'copied' | 'skipped';
+
+export interface MailLogEntry {
+  id: string;
+  kind: 'confirmation' | 'ticket' | 'general' | 'test';
+  status: MailLogStatus;
+  formId: string | null;
+  responseId: string | null;
+  ticketId: string | null;
+  templateId: string | null;
+  toEmail: string;
+  toName: string;
+  subject: string;
+  error: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+/** Whether the send-mail Edge Function is deployed and has a provider key. */
+export interface MailConnection {
+  reachable: boolean;
+  configured: boolean;
+  provider: 'brevo' | 'resend' | null;
+  from: string | null;
+}

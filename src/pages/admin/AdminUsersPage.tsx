@@ -68,7 +68,7 @@ function csvDate(date: string) {
 
 function accessDescription(role: ProfileRole) {
   if (role === 'student') return 'No portal access';
-  if (['webmaster', 'chairperson', 'vice_chairperson', 'general_secretary'].includes(role)) {
+  if ((CONTENT_MANAGER_ROLES as readonly ProfileRole[]).includes(role)) {
     return 'Portal access and content changes';
   }
   return 'Portal access only';
@@ -488,8 +488,8 @@ export default function AdminUsersPage() {
             </span>
             <h3 className="font-display text-base font-bold text-slate-700">You do not have access</h3>
             <p className="mt-1 max-w-md text-sm text-slate-500">
-              Student profiles hold personal contact details, so only the webmaster, chairperson, vice chairperson and
-              general secretary can open this page. Ask one of them if you need the roster.
+              Student profiles hold personal contact details, so only the web master, chairperson, vice chairperson,
+              general secretary, operations manager and treasurer can open this page. Ask one of them if you need the roster.
             </p>
           </div>
         </div>
@@ -734,8 +734,8 @@ export default function AdminUsersPage() {
             </AdminField>
 
             <p className="rounded-xl bg-cream/70 px-3 py-2 text-xs text-slate-500">
-              Students cannot access the portal. Core team roles can enter the portal; only Webmaster, Chairperson, Vice
-              Chairperson, and General Secretary can change content.
+              Students cannot access the portal. Core team roles can enter the portal; only the Web Master, Chairperson,
+              Vice Chairperson, General Secretary, Operations Manager and Treasurer can change content.
             </p>
           </div>
         )}

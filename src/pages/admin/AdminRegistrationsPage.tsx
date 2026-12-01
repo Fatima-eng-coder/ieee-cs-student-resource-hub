@@ -193,8 +193,8 @@ export default function AdminRegistrationsPage() {
             </span>
             <h3 className="font-display text-base font-bold text-slate-700">You do not have access</h3>
             <p className="mt-1 max-w-md text-sm text-slate-500">
-              Sign-ups carry names, addresses and roll numbers, so only the webmaster, chairperson, vice chairperson
-              and general secretary can read them.
+              Sign-ups carry names, addresses and roll numbers, so only the web master, chairperson, vice chairperson,
+              general secretary, operations manager and treasurer can read them.
             </p>
           </div>
         </div>

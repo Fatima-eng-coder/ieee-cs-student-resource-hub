@@ -434,8 +434,8 @@ export default function AdminInboxPage() {
             </span>
             <h3 className="font-display text-base font-bold text-slate-700">You do not have access</h3>
             <p className="mt-1 max-w-md text-sm text-slate-500">
-              Every row here carries somebody&rsquo;s name and address, so only the webmaster, chairperson, vice
-              chairperson and general secretary can open the inbox.
+              Every row here carries somebody&rsquo;s name and address, so only the web master, chairperson, vice
+              chairperson, general secretary, operations manager and treasurer can open the inbox.
             </p>
           </div>
         </div>

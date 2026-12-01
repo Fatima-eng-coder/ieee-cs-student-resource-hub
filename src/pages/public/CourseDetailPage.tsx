@@ -17,7 +17,7 @@ import type { Course } from '@/types';
 import PageHero from '@/components/layout/PageHero';
 import PageSection from '@/components/layout/PageSection';
 import SectionHeading from '@/components/layout/SectionHeading';
-import DownloadButton from '@/components/ui/DownloadButton';
+import DownloadButton, { ViewFileButton } from '@/components/ui/DownloadButton';
 import EmptyState from '@/components/ui/EmptyState';
 import Magnetic from '@/components/effects/Magnetic';
 import { hasFile } from '@/utils/files';
@@ -29,6 +29,9 @@ const initialsFor = (name: string) =>
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase())
     .join('') || 'FA';
+
+const materialBtn =
+  'flex items-center gap-2 rounded-xl border border-black/5 bg-cream px-4 py-3 text-sm font-medium text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange';
 
 export default function CourseDetailPage() {
   const { id } = useParams();
@@ -104,22 +107,44 @@ export default function CourseDetailPage() {
             <BookOpen className="h-5 w-5" />
             <h2 className="font-display text-lg font-bold text-slate-900">Course Material</h2>
           </div>
-          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-            <DownloadButton
-              url={course.cdfUrl}
-              filename={`${course.code}-CDF`}
-              label="Download CDF"
-              icon={<BookOpen className="h-4 w-4 text-ieee-orange" />}
-              className="flex items-center gap-2 rounded-xl border border-black/5 bg-cream px-4 py-3 text-sm font-medium text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange"
-            />
-            {hasLab && hasFile(course.labManualUrl) ? (
+          {/* Two columns only from lg: each document now carries a Download and a View button
+              side by side, and at sm two such pairs in one row do not fit. Below sm the pair
+              stacks so neither label is squeezed on a phone. The gap between documents is
+              twice the gap inside a pair, so each View button reads as belonging to its own file. */}
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <DownloadButton
-                url={course.labManualUrl}
-                filename={`${course.code}-Lab-Manual`}
-                label="Download Lab Manual"
-                icon={<FlaskConical className="h-4 w-4 text-ieee-orange" />}
-                className="flex items-center gap-2 rounded-xl border border-black/5 bg-cream px-4 py-3 text-sm font-medium text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange"
+                url={course.cdfUrl}
+                filename={`${course.code} ${course.name} CDF`}
+                fallbackName="course-description-form"
+                label="Download CDF"
+                icon={<BookOpen className="h-4 w-4 text-ieee-orange" />}
+                className={`${materialBtn} sm:flex-1`}
               />
+              <ViewFileButton
+                url={course.cdfUrl}
+                subject="course description form"
+                icon={<ExternalLink className="h-4 w-4 text-ieee-orange" />}
+                className={`${materialBtn} sm:shrink-0`}
+              />
+            </div>
+            {hasLab && hasFile(course.labManualUrl) ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <DownloadButton
+                  url={course.labManualUrl}
+                  filename={`${course.code} ${course.name} Lab Manual`}
+                  fallbackName="lab-manual"
+                  label="Download Lab Manual"
+                  icon={<FlaskConical className="h-4 w-4 text-ieee-orange" />}
+                  className={`${materialBtn} sm:flex-1`}
+                />
+                <ViewFileButton
+                  url={course.labManualUrl}
+                  subject="lab manual"
+                  icon={<ExternalLink className="h-4 w-4 text-ieee-orange" />}
+                  className={`${materialBtn} sm:shrink-0`}
+                />
+              </div>
             ) : hasLab ? (
               <div className="flex items-center gap-2 rounded-xl border border-black/5 bg-cream px-4 py-3 text-sm font-medium text-slate-500">
                 <FlaskConical className="h-4 w-4 text-slate-400" />

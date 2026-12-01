@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Download, FileText, FlagTriangleRight, BookOpen, ShieldCheck } from 'lucide-react';
+import { Download, ExternalLink, FileText, FlagTriangleRight, BookOpen, ShieldCheck } from 'lucide-react';
 import type { Paper } from '@/types';
 import { papersService, subscribeMaterialsChanged } from '@/services/papersService';
 import PageHero from '@/components/layout/PageHero';
 import PageSection from '@/components/layout/PageSection';
 import SectionHeading from '@/components/layout/SectionHeading';
 import VerificationBadge from '@/components/ui/VerificationBadge';
-import DownloadButton from '@/components/ui/DownloadButton';
+import DownloadButton, { ViewFileButton } from '@/components/ui/DownloadButton';
 import PaperCard from '@/components/cards/PaperCard';
 import EmptyState from '@/components/ui/EmptyState';
 import Magnetic from '@/components/effects/Magnetic';
@@ -75,6 +75,13 @@ export default function PaperDetailPage() {
     .filter((p) => p.courseId === paper.courseId && p.id !== paper.id && p.verification === 'verified')
     .slice(0, 3);
   const fileReady = hasFile(paper.fileUrl);
+  /*
+   * Saved under the paper's title, with the course in front when the title leaves it out: a title
+   * such as "Midterm" is clear on this page but anonymous in a downloads folder full of midterms.
+   */
+  const fileTitle = paper.title.toLowerCase().includes(paper.courseName.trim().toLowerCase())
+    ? paper.title
+    : `${paper.courseName} ${paper.title}`;
 
   const details = [
     { label: 'Session', value: `${paper.session} ${paper.year}` },
@@ -158,15 +165,23 @@ export default function PaperDetailPage() {
             </dl>
 
             <div className="mt-6 flex flex-col gap-3">
-              <Magnetic>
-                <DownloadButton
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <Magnetic className="sm:flex-1">
+                  <DownloadButton
+                    url={paper.fileUrl}
+                    filename={fileTitle}
+                    fallbackName={`${paper.courseName} ${paper.examType} ${paper.session} ${paper.year}`}
+                    label="Download Paper"
+                    icon={<Download className="h-4 w-4" />}
+                    className="flex items-center justify-center gap-2 rounded-xl border border-transparent bg-ieee-orange px-5 py-3.5 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(255,108,12,0.3)] transition hover:bg-ieee-orange-dark"
+                  />
+                </Magnetic>
+                <ViewFileButton
                   url={paper.fileUrl}
-                  filename={`${paper.courseName}-${paper.examType}-${paper.year}`}
-                  label="Download Paper"
-                  icon={<Download className="h-4 w-4" />}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-ieee-orange px-5 py-3.5 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(255,108,12,0.3)] transition hover:bg-ieee-orange-dark"
+                  icon={<ExternalLink className="h-4 w-4" />}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-black/10 bg-white px-5 py-3.5 text-sm font-semibold text-slate-700 transition hover:border-ieee-orange/40 hover:text-ieee-orange"
                 />
-              </Magnetic>
+              </div>
               <Link
                 to={`/courses/${paper.courseId}`}
                 data-cursor="link"
