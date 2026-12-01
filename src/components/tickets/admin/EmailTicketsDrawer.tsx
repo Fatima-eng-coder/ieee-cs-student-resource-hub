@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AtSign, Loader2, MailWarning, RefreshCw, Send } from 'lucide-react';
 import AdminEditDrawer from '@/components/admin/AdminEditDrawer';
@@ -41,7 +41,21 @@ interface Outcome {
   failed: { name: string; reason: string }[];
   /** Set when a batch could not be sent at all; the counts above are what went before it. */
   stopped: string | null;
+  /**
+   * The tickets worth trying again: refused by the provider, unanswered, or never reached because
+   * sending stopped. Never the ones that went -- "send again" used to mean everyone, so a retry
+   * after one failure emailed every other person a second copy -- and never the skipped ones,
+   * which the server would skip again for the same reason. Before a retry each of these is checked
+   * against the Outbox once more (see retry()), because "no answer" is not "not sent".
+   */
+  retry: Ticket[];
 }
+
+/** How many ticket ids go into one Outbox read: they travel in the URL. */
+const RECHECK_CHUNK = 50;
+
+/** For the busy state: the button stays focusable (aria-disabled) and looks disabled. */
+const ariaDisabledLook = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-60';
 
 function EmailTicketsContent({
   tickets,
@@ -51,7 +65,8 @@ function EmailTicketsContent({
   onSent,
   onConnection,
   onBusyChange,
-}: EmailTicketsProps) {
+  onDone,
+}: EmailTicketsProps & { onDone: () => void }) {
   const [connection, setConnection] = useState<MailConnection | null>(null);
   const [checks, setChecks] = useState(0);
   const [templateId, setTemplateId] = useState(() => pickTemplateId(templates, preferredTemplateId) ?? '');
@@ -59,6 +74,15 @@ function EmailTicketsContent({
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   // Answered here rather than in the page's banner, which sits behind this drawer's backdrop.
   const [copyNote, setCopyNote] = useState<{ ok: boolean; text: string } | null>(null);
+  /** Reading the Outbox before a retry. */
+  const [checking, setChecking] = useState(false);
+  const [recheckError, setRecheckError] = useState<string | null>(null);
+  /**
+   * For each ticket, when its newest Outbox entry was made before this drawer first sent it (''
+   * for none). A retry counts as "went after all" only an entry newer than that -- timestamps the
+   * server wrote on both sides, so the browser's clock never enters into it.
+   */
+  const baseline = useRef(new Map<string, string>());
 
   useEffect(() => {
     let alive = true;
@@ -83,6 +107,17 @@ function EmailTicketsContent({
   });
   const template = templates.find((item) => item.id === templateId) ?? null;
   const sending = progress !== null && outcome === null;
+  const busy = sending || checking;
+  // Fixed once a run has started, so a retry sends what the first run sent -- unless the run was
+  // stopped, which is often the message's own fault (a template deleted meanwhile) and has to be
+  // put right by choosing another.
+  const templateLocked = busy || (progress !== null && !outcome?.stopped);
+  const leftOut = [
+    cancelled.length ? `${plural(cancelled.length, 'cancelled ticket')}` : '',
+    withoutEmail.length ? `${withoutEmail.length} with no email address` : '',
+  ]
+    .filter(Boolean)
+    .join(' and ');
 
   const copyAddresses = async () => {
     const emails = [...new Set(tickets.map((ticket) => ticket.attendeeEmail.trim()).filter(Boolean))];
@@ -104,47 +139,159 @@ function EmailTicketsContent({
     <div aria-live="polite">{copyNote && <div className={copyNote.ok ? successBanner : errorBanner}>{copyNote.text}</div>}</div>
   );
 
-  const send = async () => {
-    if (!template || eligible.length === 0) return;
+  /**
+   * Emails `targets`: everyone eligible the first time, only what did not go on a retry. A retry
+   * carries the earlier outcome forward, so its sent count and skipped list are not lost.
+   */
+  const send = async (targets: Ticket[], carry?: { sent: number; skipped: Outcome['skipped'] }) => {
+    if (!template || targets.length === 0) return;
     const names = new Map(tickets.map((ticket) => [ticket.id, ticket.attendeeName || ticket.attendeeEmail]));
-    const result: Outcome = { sent: 0, skipped: [], failed: [], stopped: null };
+    const result: Outcome = {
+      sent: carry?.sent ?? 0,
+      skipped: [...(carry?.skipped ?? [])],
+      failed: [],
+      stopped: null,
+      retry: [],
+    };
     const describe = (item: SendResult, fallback: string) => ({ name: names.get(item.ticketId) ?? 'Someone', reason: item.error || fallback });
+    const settled = new Set<string>();
 
+    setRecheckError(null);
     setOutcome(null);
-    setProgress({ done: 0, total: eligible.length });
-    // The page keeps the drawer open until this ends. The loop cannot throw: each batch's
-    // failure is caught and ends the run, so the flag always comes back down.
+    setProgress({ done: 0, total: targets.length });
+    // The page keeps the drawer open until this ends. Nothing below can throw past the catches,
+    // so the flag always comes back down.
     onBusyChange(true);
 
-    for (let start = 0; start < eligible.length; start += BATCH) {
-      const batch = eligible.slice(start, start + BATCH);
+    // Each ticket's newest Outbox entry before this drawer first sends it, so a retry can tell what
+    // went since. The page's copy of the log covers most tickets; any it has no entry for (it
+    // could not be read, or the ticket's history is older than the rows it keeps) is read from the
+    // server, and if that fails nothing is sent -- guessing "none" here would later let an old
+    // email pass for a new one.
+    const unknown: string[] = [];
+    for (const ticket of targets) {
+      if (baseline.current.has(ticket.id)) continue;
+      const known = latestMail.get(ticket.id);
+      if (known) baseline.current.set(ticket.id, known.createdAt);
+      else unknown.push(ticket.id);
+    }
+    try {
+      for (let start = 0; start < unknown.length; start += RECHECK_CHUNK) {
+        const ids = unknown.slice(start, start + RECHECK_CHUNK);
+        // Newest first, so the first entry seen for a ticket is its newest.
+        for (const entry of await mailService.listLog({ ticketIds: ids, limit: 1000 })) {
+          if (entry.ticketId && entry.kind !== 'test' && !baseline.current.has(entry.ticketId)) {
+            baseline.current.set(entry.ticketId, entry.createdAt);
+          }
+        }
+        for (const id of ids) if (!baseline.current.has(id)) baseline.current.set(id, '');
+      }
+    } catch {
+      onBusyChange(false);
+      setProgress(null);
+      setRecheckError('The Outbox could not be read, so nothing was sent. Please try again in a moment.');
+      return;
+    }
+
+    for (let start = 0; start < targets.length; start += BATCH) {
+      const batch = targets.slice(start, start + BATCH);
       try {
         const results = await mailService.sendTickets(
           batch.map((ticket) => ticket.id),
           template.id
         );
+        const answered = new Set<string>();
         for (const item of results) {
-          if (item.status === 'sent') result.sent += 1;
-          else if (item.status === 'skipped') result.skipped.push(describe(item, 'Nothing to send.'));
-          else result.failed.push(describe(item, 'The provider refused it.'));
+          answered.add(item.ticketId);
+          if (item.status === 'sent') {
+            result.sent += 1;
+            settled.add(item.ticketId);
+          } else if (item.status === 'skipped') {
+            result.skipped.push(describe(item, 'Nothing to send.'));
+            settled.add(item.ticketId);
+          } else {
+            result.failed.push(describe(item, 'The provider refused it.'));
+          }
+        }
+        // A ticket the answer says nothing about is reported, not silently left for a retry.
+        for (const ticket of batch) {
+          if (!answered.has(ticket.id)) {
+            result.failed.push({ name: names.get(ticket.id) ?? 'Someone', reason: 'The email service gave no answer for this ticket.' });
+          }
         }
       } catch (err) {
+        // The answer is lost, not necessarily the request: the server may still be sending that
+        // batch. Sending again is still safe -- the server will not email a ticket that is being
+        // emailed, or was in the last three minutes (claim_ticket_send).
         result.stopped = err instanceof Error ? err.message : 'The email service stopped responding.';
         break;
       }
-      setProgress({ done: Math.min(start + batch.length, eligible.length), total: eligible.length });
+      setProgress({ done: Math.min(start + batch.length, targets.length), total: targets.length });
     }
 
     onBusyChange(false);
 
+    result.retry = targets.filter((ticket) => !settled.has(ticket.id));
     setOutcome(result);
     const parts = [`${plural(result.sent, 'ticket')} emailed`];
     if (result.failed.length) parts.push(`${result.failed.length} failed`);
     if (result.skipped.length) parts.push(`${result.skipped.length} skipped`);
     onSent(
-      `${parts.join(', ')}.${result.stopped ? ' Sending stopped part-way, so the rest were not sent.' : ''}`,
+      `${parts.join(', ')}.${
+        result.stopped
+          ? ' Sending stopped part-way, so some of the rest may not have gone. Sending them again is safe: nobody is emailed twice within three minutes.'
+          : ''
+      }`,
       !result.stopped && result.failed.length === 0
     );
+  };
+
+  /**
+   * Tries again only what did not go. A request whose answer was lost looks exactly like one that
+   * never arrived, so the Outbox is read first: anyone with a ticket email sent since this drawer
+   * first tried them counts as emailed and is left alone. Everyone else is sent again -- including
+   * anyone the lost request may still be working on, whom the server itself refuses to email a
+   * second time (claim_ticket_send) and reports as skipped. If the Outbox cannot be read, nothing
+   * is sent.
+   */
+  const retry = async (previous: Outcome) => {
+    setChecking(true);
+    setRecheckError(null);
+    // Held open from the check onwards: a retry that has been asked for must not carry on sending
+    // behind a panel that was closed while the Outbox was being read.
+    onBusyChange(true);
+    const went = new Set<string>();
+    try {
+      for (let start = 0; start < previous.retry.length; start += RECHECK_CHUNK) {
+        const ids = previous.retry.slice(start, start + RECHECK_CHUNK).map((ticket) => ticket.id);
+        for (const entry of await mailService.listLog({ ticketIds: ids, limit: 1000 })) {
+          if (!entry.ticketId || entry.kind !== 'ticket' || entry.status !== 'sent') continue;
+          const before = baseline.current.get(entry.ticketId) ?? '';
+          if (!before || Date.parse(entry.createdAt) > Date.parse(before)) went.add(entry.ticketId);
+        }
+      }
+    } catch {
+      setChecking(false);
+      onBusyChange(false);
+      setRecheckError(
+        `The Outbox could not be checked, so nothing was sent again: ${
+          previous.retry.length === 1 ? 'it' : 'some of them'
+        } may have gone already. Please try again in a moment.`
+      );
+      return;
+    }
+    setChecking(false);
+
+    const pending = previous.retry.filter((ticket) => !went.has(ticket.id));
+    const carry = { sent: previous.sent + went.size, skipped: previous.skipped };
+    if (pending.length === 0) {
+      // They had all gone: only the answers were lost.
+      onBusyChange(false);
+      setOutcome({ ...carry, failed: [], stopped: null, retry: [] });
+      onSent(`${plural(carry.sent, 'ticket')} emailed.`, true);
+      return;
+    }
+    await send(pending, carry);
   };
 
   if (connection === null) {
@@ -215,8 +362,15 @@ function EmailTicketsContent({
           first.
         </div>
       ) : (
-        <AdminField label="Message" hint="The form's ticket template is chosen for you when it has one.">
-          <AdminSelect value={templateId} onChange={(e) => setTemplateId(e.target.value)} disabled={sending}>
+        <AdminField
+          label="Message"
+          hint={
+            templateLocked
+              ? 'Kept as it was for this round, so anyone tried again gets the same message as everyone else.'
+              : "The form's ticket template is chosen for you when it has one."
+          }
+        >
+          <AdminSelect value={templateId} onChange={(e) => setTemplateId(e.target.value)} disabled={templateLocked}>
             {templates.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
@@ -227,32 +381,42 @@ function EmailTicketsContent({
         </AdminField>
       )}
 
-      <div className="rounded-xl border border-black/5 bg-white px-4 py-3 text-sm text-slate-600">
-        <p>
-          <span className="font-display text-lg font-bold text-slate-900">{eligible.length}</span>{' '}
-          {eligible.length === 1 ? 'person' : 'people'} will be emailed their own ticket and QR.
-        </p>
-        {(cancelled.length > 0 || withoutEmail.length > 0) && (
-          <p className="mt-1 text-xs text-slate-500">
-            Left out:{' '}
-            {[
-              cancelled.length ? `${plural(cancelled.length, 'cancelled ticket')}` : '',
-              withoutEmail.length ? `${withoutEmail.length} with no email address` : '',
-            ]
-              .filter(Boolean)
-              .join(' and ')}
-            .
+      {/* The count and the "sent before" warning only before a run. Once it has started the page
+          re-reads the email history, and the box would then describe the people just emailed as
+          already having their ticket -- read straight after a send, that looks like a second copy
+          went out. Who was left out stays visible either way. */}
+      {!progress ? (
+        <div className="rounded-xl border border-black/5 bg-white px-4 py-3 text-sm text-slate-600">
+          <p>
+            <span className="font-display text-lg font-bold text-slate-900">{eligible.length}</span>{' '}
+            {eligible.length === 1 ? 'person' : 'people'} will be emailed their own ticket and QR.
           </p>
-        )}
-        {alreadyHandled.length > 0 && (
-          <p className="mt-1 text-xs text-amber-700">
-            {alreadyHandled.length === eligible.length ? 'All of them' : `${alreadyHandled.length} of them`} already had their ticket
-            sent or copied, and will get it again.
-          </p>
-        )}
-      </div>
+          {leftOut && <p className="mt-1 text-xs text-slate-500">Left out: {leftOut}.</p>}
+          {alreadyHandled.length > 0 && (
+            <p className="mt-1 text-xs text-amber-700">
+              {alreadyHandled.length === 1
+                ? eligible.length === 1
+                  ? 'This person already had'
+                  : 'One of them already had'
+                : alreadyHandled.length === eligible.length
+                  ? `All ${alreadyHandled.length} already had`
+                  : `${alreadyHandled.length} of them already had`}{' '}
+              their ticket emailed, or copied out to send by hand, before. This sends{' '}
+              {alreadyHandled.length === 1 ? 'that person' : 'them'} another copy.
+            </p>
+          )}
+        </div>
+      ) : (
+        leftOut && <p className="text-xs text-slate-500">Not emailed from here: {leftOut}.</p>
+      )}
 
       <div aria-live="polite" className="flex flex-col gap-3">
+        {checking && (
+          <p className="flex items-center gap-2 text-sm text-slate-600">
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking the Outbox for any that went after all…
+          </p>
+        )}
+        {recheckError && <div className={errorBanner}>{recheckError}</div>}
         {progress && !outcome && (
           <div>
             <p className="flex items-center gap-2 text-sm text-slate-600">
@@ -272,7 +436,9 @@ function EmailTicketsContent({
             {outcome.sent > 0 && <div className={successBanner}>{plural(outcome.sent, 'ticket')} emailed.</div>}
             {outcome.stopped && (
               <div className={errorBanner}>
-                Sending stopped: {outcome.stopped} The ones counted above did go; the rest did not. Try again, or send them one at a time with Send.
+                Sending stopped: {outcome.stopped} The ones counted above went; some of the rest may not have. Use the button
+                below for them (you can choose another message first): it checks the Outbox first, and nobody is emailed twice
+                within three minutes.
               </div>
             )}
             {outcome.failed.length > 0 && (
@@ -306,16 +472,45 @@ function EmailTicketsContent({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={`${primaryBtn} flex-1`}
-          disabled={!template || eligible.length === 0 || sending}
-          onClick={() => void send()}
-        >
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          {outcome ? 'Send again' : `Email ${plural(eligible.length, 'ticket')}`}
-        </button>
-        <button type="button" className={actionBtn} onClick={() => void copyAddresses()} disabled={sending}>
+        {/* One button in one place throughout, so keyboard focus stays on it as its job changes. */}
+        {outcome ? (
+          // After a run, only what did not go can be sent again: the people who got theirs are
+          // never emailed a second time from here by accident.
+          outcome.retry.length > 0 ? (
+            <button
+              type="button"
+              className={`${primaryBtn} ${ariaDisabledLook} flex-1`}
+              disabled={!template}
+              // Not `disabled` while busy: a focused button that becomes disabled drops keyboard
+              // focus to the page behind the panel.
+              aria-disabled={busy || undefined}
+              onClick={() => {
+                if (!busy) void retry(outcome);
+              }}
+            >
+              {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              Try the {outcome.retry.length === 1 ? 'one' : outcome.retry.length} that did not go again
+            </button>
+          ) : (
+            <button type="button" className={`${primaryBtn} flex-1`} onClick={onDone}>
+              Done
+            </button>
+          )
+        ) : (
+          <button
+            type="button"
+            className={`${primaryBtn} ${ariaDisabledLook} flex-1`}
+            disabled={!template || eligible.length === 0}
+            aria-disabled={busy || undefined}
+            onClick={() => {
+              if (!busy) void send(eligible);
+            }}
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            {sending ? 'Sending…' : `Email ${plural(eligible.length, 'ticket')}`}
+          </button>
+        )}
+        <button type="button" className={actionBtn} onClick={() => void copyAddresses()} disabled={busy}>
           <AtSign className="h-3.5 w-3.5" /> Copy addresses
         </button>
       </div>
@@ -338,7 +533,7 @@ export default function EmailTicketsDrawer({
       subtitle={subtitle ?? `${plural(rest.tickets.length, 'person', 'people')} selected`}
       onClose={onClose}
     >
-      {open && <EmailTicketsContent {...rest} />}
+      {open && <EmailTicketsContent {...rest} onDone={onClose} />}
     </AdminEditDrawer>
   );
 }

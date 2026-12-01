@@ -806,6 +806,31 @@ async function updateLogRow(run: Run, id: string, patch: LogPatch): Promise<void
   if (error) console.error('send-mail: could not update an outbox row', id, error.code ?? '', error.message ?? '');
 }
 
+/**
+ * The Outbox row for one ticket email, from claim_ticket_send(): under a per-ticket lock it
+ * refuses a ticket being emailed right now or emailed in the last three minutes, so two sends of
+ * one ticket can never overlap -- a request still running after its browser lost the answer, two
+ * tabs, a button pressed twice (see 20261202001000_ticket_send_guard.sql). `id` is null when the
+ * row could not be written; then nothing is sent.
+ */
+async function claimTicketSend(run: Run, row: LogPatch): Promise<{ id: string | null } | { skip: string }> {
+  const { data, error } = await run.db.rpc('claim_ticket_send', {
+    p_ticket_id: row.ticket_id,
+    p_form_id: row.form_id,
+    p_template_id: row.template_id,
+    p_to_email: row.to_email,
+    p_to_name: row.to_name,
+    p_requested_by: row.requested_by,
+  });
+  if (error) {
+    console.error('send-mail: could not claim a ticket email', error.code ?? '', error.message ?? '');
+    return { id: null };
+  }
+  const value = (data ?? {}) as { id?: unknown; skip?: unknown };
+  if (typeof value.skip === 'string' && value.skip) return { skip: value.skip };
+  return { id: typeof value.id === 'string' ? value.id : null };
+}
+
 async function insertLogRow(run: Run, row: LogPatch): Promise<string | null> {
   const { data, error } = await run.db.from('mail_log').insert(row).select('id').single();
   if (error) {
@@ -1085,7 +1110,11 @@ async function sendTicket(
     requested_by: userId,
   };
 
-  const rowId = await insertLogRow(run, { ...base, status: 'sending', attempts: 1 });
+  const claim = await claimTicketSend(run, base);
+  // Being emailed right now, or just emailed: told to the admin, not sent a second time, and not
+  // written to the Outbox, where it would hide the email that did go out.
+  if ('skip' in claim) return { result: { ticketId: ticket.id, status: 'skipped', error: claim.skip }, stop: null };
+  const rowId = claim.id;
   if (!rowId) {
     return {
       result: { ticketId: ticket.id, status: 'failed', error: 'This email could not be recorded in the Outbox, so it was not sent. Please try again.' },
