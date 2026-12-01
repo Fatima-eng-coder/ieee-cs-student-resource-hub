@@ -17,6 +17,7 @@ import {
   splitMilestoneDate,
   type MilestoneDateParts,
 } from '@/utils/milestoneDate';
+import { stripBold } from '@/utils/richText';
 
 /**
  * The chapter timeline, editable.
@@ -263,7 +264,7 @@ export default function AdminTimelinePage() {
         m.description.trim() ? (
           // Clamped rather than truncated to one line: two lines is usually the whole
           // description, and seeing it saves opening the drawer to check what is in there.
-          <span className="line-clamp-2 max-w-md text-xs text-slate-500">{m.description}</span>
+          <span className="line-clamp-2 max-w-md text-xs text-slate-500">{stripBold(m.description)}</span>
         ) : (
           <span className="text-xs italic text-slate-400">None</span>
         ),

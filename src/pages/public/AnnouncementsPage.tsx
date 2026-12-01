@@ -7,6 +7,7 @@ import type { Announcement } from '@/types';
 import PageHero from '@/components/layout/PageHero';
 import PageSection from '@/components/layout/PageSection';
 import EmptyState from '@/components/ui/EmptyState';
+import { stripBold } from '@/utils/richText';
 
 const categoryColors: Record<string, string> = {
   general: 'bg-slate-100 text-slate-700',
@@ -107,7 +108,7 @@ export default function AnnouncementsPage() {
                     {a.title}
                     <ArrowUpRight className="h-4 w-4 text-slate-300 transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-ieee-orange" />
                   </h3>
-                  <p className="mt-1.5 text-sm text-slate-600">{a.summary}</p>
+                  <p className="mt-1.5 text-sm text-slate-600">{stripBold(a.summary)}</p>
                 </div>
               </Link>
             </motion.div>

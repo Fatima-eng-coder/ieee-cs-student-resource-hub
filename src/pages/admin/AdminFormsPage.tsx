@@ -8,6 +8,7 @@ import { announcementsService } from '@/services/announcementsService';
 import { eventsService } from '@/services/eventsService';
 import AdminTopbar from '@/components/admin/AdminTopbar';
 import ConfirmLinkedDelete, { type LinkedItemRef } from '@/components/admin/ConfirmLinkedDelete';
+import { stripBold } from '@/utils/richText';
 
 /**
  * Three states, not two. 'draft' arrived with the database and used to render as "Disabled",
@@ -277,7 +278,7 @@ export default function AdminFormsPage() {
                       </span>
                     )}
                   </div>
-                  <p className="mt-0.5 truncate text-sm text-slate-500">{form.description || 'No description'}</p>
+                  <p className="mt-0.5 truncate text-sm text-slate-500">{stripBold(form.description) || 'No description'}</p>
                   <p className="mt-1 font-mono text-[11px] uppercase tracking-wide text-slate-400">
                     {fieldCount(form)} fields · {form.pages.length} {form.pages.length === 1 ? 'page' : 'pages'} ·{' '}
                     {/* null means the count could not be read. React renders null as nothing,

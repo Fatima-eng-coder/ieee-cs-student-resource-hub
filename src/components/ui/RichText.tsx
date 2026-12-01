@@ -1,4 +1,5 @@
 import { Fragment } from 'react';
+import { BOLD_PATTERN } from '@/utils/richText';
 
 /**
  * Admin-written prose, rendered with its shape intact.
@@ -19,8 +20,9 @@ import { Fragment } from 'react';
  *   - a blank line starts a new paragraph
  *   - a run of lines starting "* ", "- " or "• " becomes a real list
  *   - http(s) URLs become links
- *   - **text** between double asterisks becomes bold -- the same mark the email templates use, so
- *     a committee member writes headings the same way in both places
+ *   - **text** between double asterisks becomes bold -- the mark the email templates use, so a
+ *     committee member writes headings the same way in both places (see BOLD_PATTERN in
+ *     src/utils/richText.ts, which is a little stricter than the email one)
  *
  * A single newline inside a paragraph is kept as a line break rather than merged, because
  * somebody who pressed Enter meant it.
@@ -31,25 +33,22 @@ const URL_PATTERN = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
 
 const BULLET = /^\s*[*\-•]\s+/;
 
-/**
- * **bold**: no asterisks inside, and no space just inside either mark, so "2 ** 3 ** 4" or a stray
- * pair of asterisks stays literal text. No lookbehind on purpose: Safari before 16.4 cannot parse
- * one, and a regex that fails to parse takes the whole page down with it.
- */
-const BOLD_PATTERN = /\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g;
-
 /** Splits one line into plain, bold and linked text. Returns React nodes, never HTML. */
 function format(line: string, keyPrefix: string) {
   // As with links below, split() keeps the captured text at the odd indices.
   return line.split(BOLD_PATTERN).map((piece, index) => {
     if (index % 2 === 0) return <Fragment key={`${keyPrefix}-t${index}`}>{linkify(piece, `${keyPrefix}-t${index}`)}</Fragment>;
-    // Weight only, colour inherited: this renders on light cards and on the dark homepage popup.
-    return <strong key={`${keyPrefix}-b${index}`} className="font-semibold">{linkify(piece, `${keyPrefix}-b${index}`)}</strong>;
+    // Weight only; the colour is the surrounding text's, whatever card this sits on.
+    return (
+      <strong key={`${keyPrefix}-b${index}`} className="font-semibold">
+        {linkify(piece, `${keyPrefix}-b${index}`, true)}
+      </strong>
+    );
   });
 }
 
 /** Splits a run of text into text and links. Returns React nodes, never HTML. */
-function linkify(line: string, keyPrefix: string) {
+function linkify(line: string, keyPrefix: string, bold = false) {
   // split() with a capturing group keeps the delimiters, so odd indices are the matches.
   return line.split(URL_PATTERN).map((piece, index) => {
     if (index % 2 === 0) return piece;
@@ -59,7 +58,8 @@ function linkify(line: string, keyPrefix: string) {
         href={piece}
         target="_blank"
         rel="noopener noreferrer nofollow"
-        className="font-medium break-all text-ieee-orange underline underline-offset-2 hover:text-ieee-orange-dark"
+        // A link inside bold text stays bold: the link's own weight class would otherwise win.
+        className={`${bold ? 'font-semibold' : 'font-medium'} break-all text-ieee-orange underline underline-offset-2 hover:text-ieee-orange-dark`}
       >
         {piece}
       </a>

@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { CalendarDays, MapPin, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { EventItem } from '@/types';
 import { hasFile } from '@/utils/files';
+import { stripBold } from '@/utils/richText';
 
 const categoryLabel: Record<EventItem['category'], string> = {
   workshop: 'Workshop',
@@ -101,7 +102,7 @@ export default function EventsShowcase({ events }: EventsShowcaseProps) {
                   <h3 className="font-display text-2xl font-bold leading-tight text-white sm:text-3xl">
                     {event.title}
                   </h3>
-                  <p className="text-sm leading-relaxed text-white/60">{event.description}</p>
+                  <p className="text-sm leading-relaxed text-white/60">{stripBold(event.description)}</p>
                   <div className="flex flex-col gap-1.5 font-mono text-xs text-white/50">
                     <span className="flex items-center gap-1.5">
                       <CalendarDays className="h-3.5 w-3.5 shrink-0" /> {event.date} · {event.time}

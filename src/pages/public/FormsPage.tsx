@@ -7,6 +7,7 @@ import { formsService } from '@/services/formsService';
 import PageHero from '@/components/layout/PageHero';
 import PageSection from '@/components/layout/PageSection';
 import EmptyState from '@/components/ui/EmptyState';
+import { stripBold } from '@/utils/richText';
 
 function fieldCount(form: FormDef) {
   return form.pages.reduce((n, p) => n + p.fields.length, 0);
@@ -79,7 +80,7 @@ export default function FormsPage() {
                   )}
                   <div className="min-w-0 flex-1">
                     <h3 className="font-display text-lg font-bold text-slate-900">{form.title}</h3>
-                    {form.description && <p className="mt-1 line-clamp-2 text-sm text-slate-600">{form.description}</p>}
+                    {form.description && <p className="mt-1 line-clamp-2 text-sm text-slate-600">{stripBold(form.description)}</p>}
                     <p className="mt-2 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wide text-slate-400">
                       <FileText className="h-3.5 w-3.5" /> {fieldCount(form)} fields
                       {form.pages.length > 1 && ` · ${form.pages.length} pages`}

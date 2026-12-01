@@ -9,6 +9,7 @@ import PageSection from '@/components/layout/PageSection';
 import EmptyState from '@/components/ui/EmptyState';
 import Magnetic from '@/components/effects/Magnetic';
 import RichText from '@/components/ui/RichText';
+import { stripBold } from '@/utils/richText';
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-US', {
@@ -117,7 +118,7 @@ export default function EventDetailPage() {
         eyebrow={event.category}
         breadcrumb={[{ label: 'Home', to: '/' }, { label: 'Events', to: '/events' }, { label: event.title }]}
         title={event.title}
-        subtitle={event.description}
+        subtitle={stripBold(event.description)}
       />
 
       <PageSection tone="cream" top>

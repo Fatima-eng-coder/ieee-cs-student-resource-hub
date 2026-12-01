@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import type { EventItem } from '@/types';
 import Icon from '@/components/ui/Icon';
+import { stripBold } from '@/utils/richText';
 
 interface EventCardProps {
   event: EventItem;
@@ -40,7 +41,7 @@ export default function EventCard({ event }: EventCardProps) {
         </div>
         <div className="flex flex-1 flex-col p-4">
           <h3 className="font-semibold text-slate-900">{event.title}</h3>
-          <p className="mt-1 line-clamp-2 text-sm text-slate-500">{event.description}</p>
+          <p className="mt-1 line-clamp-2 text-sm text-slate-500">{stripBold(event.description)}</p>
           <div className="mt-3 flex flex-col gap-1 text-xs text-slate-500">
             <span className="flex items-center gap-1.5">
               <Icon name="calendar" className="h-3.5 w-3.5 shrink-0" /> {event.date} &middot; {event.time}
