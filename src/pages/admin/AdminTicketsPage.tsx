@@ -171,11 +171,11 @@ export default function AdminTicketsPage() {
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Ticket | null>(null);
   /**
-   * Who "Email tickets" is for: the selected rows, or everyone still waiting for their ticket. That
-   * second list is fixed when the drawer opens, so it does not shrink under the admin's eyes as the
-   * first emails land and those people stop being "not sent yet".
+   * Who "Email tickets" is for: the selected rows, or everyone still waiting for their ticket. Either
+   * list is fixed when the drawer opens, so it does not shrink under the admin's eyes as the first
+   * emails land and those people drop out of a "Not sent yet" or "Not checked in" filter.
    */
-  const [emailFor, setEmailFor] = useState<{ kind: 'selected' } | { kind: 'unsent'; ids: ReadonlySet<string> } | null>(null);
+  const [emailFor, setEmailFor] = useState<{ kind: 'selected' | 'unsent'; ids: ReadonlySet<string> } | null>(null);
   /** A bulk email run keeps going while the drawer is open; it cannot be closed or restarted until it ends. */
   const [mailing, setMailing] = useState(false);
   const [photoIndex, setPhotoIndex] = useState<number | null>(null);
@@ -398,7 +398,7 @@ export default function AdminTicketsPage() {
   }, [ticketParam, tickets, setSearchParams]);
 
   const shareTicket = tickets?.find((ticket) => ticket.id === shareId) ?? null;
-  const emailTickets = emailFor?.kind === 'unsent' ? (tickets ?? []).filter((ticket) => emailFor.ids.has(ticket.id)) : selectedTickets;
+  const emailTickets = emailFor ? (tickets ?? []).filter((ticket) => emailFor.ids.has(ticket.id)) : [];
   const sendsLater = Boolean(selectedForm?.issueTickets) && selectedForm?.ticketDelivery === 'manual';
   const historyTicket = tickets?.find((ticket) => ticket.id === historyId) ?? null;
 
@@ -983,7 +983,7 @@ export default function AdminTicketsPage() {
                     type="button"
                     className={bulkPrimaryBtn}
                     disabled={mailing}
-                    onClick={() => setEmailFor({ kind: 'selected' })}
+                    onClick={() => setEmailFor({ kind: 'selected', ids: new Set(selectedTickets.map((ticket) => ticket.id)) })}
                   >
                     <Mail className="h-3.5 w-3.5" /> Email tickets
                   </button>

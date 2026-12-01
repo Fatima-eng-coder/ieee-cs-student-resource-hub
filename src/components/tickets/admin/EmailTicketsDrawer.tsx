@@ -42,11 +42,12 @@ interface Outcome {
   /** Set when a batch could not be sent at all; the counts above are what went before it. */
   stopped: string | null;
   /**
-   * The tickets worth trying again: refused by the provider, unanswered, or never reached because
-   * sending stopped. Never the ones that went -- "send again" used to mean everyone, so a retry
-   * after one failure emailed every other person a second copy -- and never the skipped ones,
-   * which the server would skip again for the same reason. Before a retry each of these is checked
-   * against the Outbox once more (see retry()), because "no answer" is not "not sent".
+   * The tickets worth trying again: refused by the provider, unanswered, being emailed by another
+   * send whose outcome is not known yet (the server's "busy"), or never reached because sending
+   * stopped. Never the ones that went -- "send again" used to mean everyone, so a retry after one
+   * failure emailed every other person a second copy -- and never the skipped ones, which the
+   * server would skip again for the same reason. Before a retry each of these is checked against
+   * the Outbox once more (see retry()), because "no answer" is not "not sent".
    */
   retry: Ticket[];
 }
@@ -145,7 +146,9 @@ function EmailTicketsContent({
    */
   const send = async (targets: Ticket[], carry?: { sent: number; skipped: Outcome['skipped'] }) => {
     if (!template || targets.length === 0) return;
-    const names = new Map(tickets.map((ticket) => [ticket.id, ticket.attendeeName || ticket.attendeeEmail]));
+    // From the tickets being sent as well as the live list: the page's filters can drop someone
+    // from the list mid-run (just emailed, just checked in), and they still need a name here.
+    const names = new Map([...tickets, ...targets].map((ticket) => [ticket.id, ticket.attendeeName || ticket.attendeeEmail]));
     const result: Outcome = {
       sent: carry?.sent ?? 0,
       skipped: [...(carry?.skipped ?? [])],
@@ -288,7 +291,7 @@ function EmailTicketsContent({
       // They had all gone: only the answers were lost.
       onBusyChange(false);
       setOutcome({ ...carry, failed: [], stopped: null, retry: [] });
-      onSent(`${plural(carry.sent, 'ticket')} emailed.`, true);
+      onSent(`${plural(carry.sent, 'ticket')} emailed${carry.skipped.length ? `, ${carry.skipped.length} skipped` : ''}.`, true);
       return;
     }
     await send(pending, carry);
@@ -366,7 +369,7 @@ function EmailTicketsContent({
           label="Message"
           hint={
             templateLocked
-              ? 'Kept as it was for this round, so anyone tried again gets the same message as everyone else.'
+              ? 'Locked for the rest of this round, so anyone tried again gets this same message.'
               : "The form's ticket template is chosen for you when it has one."
           }
         >
@@ -402,7 +405,8 @@ function EmailTicketsContent({
                   ? `All ${alreadyHandled.length} already had`
                   : `${alreadyHandled.length} of them already had`}{' '}
               their ticket emailed, or copied out to send by hand, before. This sends{' '}
-              {alreadyHandled.length === 1 ? 'that person' : 'them'} another copy.
+              {alreadyHandled.length === 1 ? 'that person' : 'them'} another copy, except to an address emailed in the last three
+              minutes, which is skipped.
             </p>
           )}
         </div>

@@ -810,10 +810,11 @@ async function updateLogRow(run: Run, id: string, patch: LogPatch): Promise<void
  * The Outbox row for one ticket email, from claim_ticket_send(): under a per-ticket lock it
  * refuses a ticket being emailed right now or emailed in the last three minutes, so two sends of
  * one ticket can never overlap -- a request still running after its browser lost the answer, two
- * tabs, a button pressed twice (see 20261202001000_ticket_send_guard.sql). `id` is null when the
- * row could not be written; then nothing is sent.
+ * tabs, a button pressed twice (see 20261202001000_ticket_send_guard.sql and ..._busy.sql).
+ * `busy`: another send has the ticket in hand, outcome unknown. `skip`: it went to this inbox
+ * moments ago. `id` is null when the row could not be written; then nothing is sent.
  */
-async function claimTicketSend(run: Run, row: LogPatch): Promise<{ id: string | null } | { skip: string }> {
+async function claimTicketSend(run: Run, row: LogPatch): Promise<{ id: string | null } | { skip: string } | { busy: string }> {
   const { data, error } = await run.db.rpc('claim_ticket_send', {
     p_ticket_id: row.ticket_id,
     p_form_id: row.form_id,
@@ -826,7 +827,8 @@ async function claimTicketSend(run: Run, row: LogPatch): Promise<{ id: string | 
     console.error('send-mail: could not claim a ticket email', error.code ?? '', error.message ?? '');
     return { id: null };
   }
-  const value = (data ?? {}) as { id?: unknown; skip?: unknown };
+  const value = (data ?? {}) as { id?: unknown; skip?: unknown; busy?: unknown };
+  if (typeof value.busy === 'string' && value.busy) return { busy: value.busy };
   if (typeof value.skip === 'string' && value.skip) return { skip: value.skip };
   return { id: typeof value.id === 'string' ? value.id : null };
 }
@@ -1111,8 +1113,11 @@ async function sendTicket(
   };
 
   const claim = await claimTicketSend(run, base);
-  // Being emailed right now, or just emailed: told to the admin, not sent a second time, and not
-  // written to the Outbox, where it would hide the email that did go out.
+  // Neither is sent a second time, and neither is written to the Outbox, where it would hide the
+  // row of the send that has the ticket. Just emailed to this inbox: settled, so skipped. Being
+  // emailed by another send: its outcome is unknown, so it is a failure the panel offers to try
+  // again -- by then the Outbox says whether it went.
+  if ('busy' in claim) return { result: { ticketId: ticket.id, status: 'failed', error: claim.busy }, stop: null };
   if ('skip' in claim) return { result: { ticketId: ticket.id, status: 'skipped', error: claim.skip }, stop: null };
   const rowId = claim.id;
   if (!rowId) {

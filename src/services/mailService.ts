@@ -296,8 +296,20 @@ export const mailService = {
   /** Emails the given tickets with a template. Each result says sent, failed or skipped. */
   async sendTickets(ticketIds: string[], templateId: string): Promise<SendResult[]> {
     await refreshAuthSession();
-    const data = await invokeMail<{ results: SendResult[] }>({ action: 'send', ticketIds, templateId });
-    return data?.results ?? [];
+    try {
+      const data = await invokeMail<{ results: SendResult[] }>({ action: 'send', ticketIds, templateId });
+      return data?.results ?? [];
+    } catch (err) {
+      // Both callers only offer Send after connection() found the function, so no answer here is an
+      // answer lost on the way back (a dropped connection, usually), not a missing deployment -- and
+      // the server may still be sending. "Use the copy buttons" would have people emailed twice.
+      if (err instanceof Error && err.message === NOT_DEPLOYED) {
+        throw new Error(
+          'The email service did not answer, perhaps because the connection dropped. It may still be sending some of these, so do not send them by hand.'
+        );
+      }
+      throw err;
+    }
   },
 
   /** A test message to an address of the admin's choosing, with sample values. */
