@@ -500,6 +500,10 @@ export default function FormBuilderPage() {
             rows={2}
             className="mt-2 w-full resize-y border-none bg-transparent text-sm text-slate-600 outline-none placeholder:text-slate-300"
           />
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+            A blank line starts a new paragraph, a line starting with &ldquo;- &rdquo; is a bullet, **text** is bold, and
+            links become clickable.
+          </p>
         </div>
 
         {/* poster */}

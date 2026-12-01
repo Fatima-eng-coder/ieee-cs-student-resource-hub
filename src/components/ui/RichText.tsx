@@ -15,10 +15,12 @@ import { Fragment } from 'react';
  * Everything below is built from React elements, so the text can only ever become text; a
  * <script> in the input renders as the literal characters of a <script>.
  *
- * It handles exactly the three things people actually type, and treats anything else as prose:
+ * It handles exactly the four things people actually type, and treats anything else as prose:
  *   - a blank line starts a new paragraph
  *   - a run of lines starting "* ", "- " or "• " becomes a real list
  *   - http(s) URLs become links
+ *   - **text** between double asterisks becomes bold -- the same mark the email templates use, so
+ *     a committee member writes headings the same way in both places
  *
  * A single newline inside a paragraph is kept as a line break rather than merged, because
  * somebody who pressed Enter meant it.
@@ -29,7 +31,24 @@ const URL_PATTERN = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
 
 const BULLET = /^\s*[*\-•]\s+/;
 
-/** Splits one line into text and links. Returns React nodes, never HTML. */
+/**
+ * **bold**: no asterisks inside, and no space just inside either mark, so "2 ** 3 ** 4" or a stray
+ * pair of asterisks stays literal text. No lookbehind on purpose: Safari before 16.4 cannot parse
+ * one, and a regex that fails to parse takes the whole page down with it.
+ */
+const BOLD_PATTERN = /\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g;
+
+/** Splits one line into plain, bold and linked text. Returns React nodes, never HTML. */
+function format(line: string, keyPrefix: string) {
+  // As with links below, split() keeps the captured text at the odd indices.
+  return line.split(BOLD_PATTERN).map((piece, index) => {
+    if (index % 2 === 0) return <Fragment key={`${keyPrefix}-t${index}`}>{linkify(piece, `${keyPrefix}-t${index}`)}</Fragment>;
+    // Weight only, colour inherited: this renders on light cards and on the dark homepage popup.
+    return <strong key={`${keyPrefix}-b${index}`} className="font-semibold">{linkify(piece, `${keyPrefix}-b${index}`)}</strong>;
+  });
+}
+
+/** Splits a run of text into text and links. Returns React nodes, never HTML. */
 function linkify(line: string, keyPrefix: string) {
   // split() with a capturing group keeps the delimiters, so odd indices are the matches.
   return line.split(URL_PATTERN).map((piece, index) => {
@@ -104,7 +123,7 @@ export default function RichText({
             {block.lines.map((line, i) => (
               <li key={i} className="flex gap-2">
                 <span aria-hidden="true" className="mt-[0.45em] h-1.5 w-1.5 shrink-0 rounded-full bg-ieee-orange" />
-                <span className="min-w-0">{linkify(line, `${blockIndex}-${i}`)}</span>
+                <span className="min-w-0">{format(line, `${blockIndex}-${i}`)}</span>
               </li>
             ))}
           </ul>
@@ -113,7 +132,7 @@ export default function RichText({
             {block.lines.map((line, i) => (
               <Fragment key={i}>
                 {i > 0 && <br />}
-                {linkify(line, `${blockIndex}-${i}`)}
+                {format(line, `${blockIndex}-${i}`)}
               </Fragment>
             ))}
           </p>
