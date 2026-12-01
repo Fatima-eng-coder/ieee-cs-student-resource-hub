@@ -6,7 +6,7 @@ const baseEventColumns =
   'id,title,description,long_description,event_type,date,time,venue,cover_image_url,cover_image_path,registration_open,registration_url,capacity,organizers,is_published,created_at,updated_at';
 const attachmentColumns =
   'form_source,external_form_url,form_id,promoted,promo_headline,promo_cta_label,promo_starts_at,promo_ends_at,promo_sort';
-const eventColumns = `${baseEventColumns},featured,image_layout,${attachmentColumns}`;
+const eventColumns = `${baseEventColumns},featured,image_layout,entry_fee,${attachmentColumns}`;
 
 /** Mirrors the events_form_source_check enum; restated so the service imports no component. */
 export type FormSource = 'none' | 'external' | 'internal';
@@ -23,6 +23,8 @@ export interface EventSaveInput {
   coverImagePath?: string | null;
   featured: boolean;
   imageLayout: EventImageLayout;
+  /** What it costs to attend ("Rs 400"); empty for a free event. */
+  entryFee: string;
   registrationOpen: boolean;
   capacity: number;
   organizers: string[];
@@ -56,6 +58,8 @@ interface EventRow {
   is_published: boolean;
   featured?: boolean | null;
   image_layout?: EventImageLayout | string | null;
+  // Added by 20261201005000.
+  entry_fee?: string | null;
   form_source?: FormSource | string | null;
   external_form_url?: string | null;
   form_id?: string | null;
@@ -165,6 +169,7 @@ const toAdminEvent = (row: EventRow): AdminEvent => {
     timing: getTiming(row.date),
     featured: Boolean(row.featured),
     imageLayout: normalizeImageLayout(row.image_layout),
+    entryFee: row.entry_fee?.trim() ?? '',
     registrationOpen: row.registration_open,
     // Kept populated for the public pages that still read it; an internal form has no URL
     // to give them, so it reads as empty there until they learn about form_id.
@@ -196,6 +201,7 @@ const toAdminEvent = (row: EventRow): AdminEvent => {
 const optionalEventColumns = [
   'featured',
   'image_layout',
+  'entry_fee',
   'form_source',
   'external_form_url',
   'form_id',
@@ -274,6 +280,8 @@ const toPayload = (event: EventSaveInput) => ({
   cover_image_path: event.coverImagePath ?? null,
   featured: Boolean(event.featured),
   image_layout: event.imageLayout,
+  // Empty means free, and is stored as NULL: events_entry_fee_check refuses a blank string.
+  entry_fee: event.entryFee.trim().slice(0, 40) || null,
   registration_open: Boolean(event.registrationOpen),
   capacity: Number(event.capacity) || 0,
   organizers: event.organizers.map((organizer) => organizer.trim()).filter(Boolean),

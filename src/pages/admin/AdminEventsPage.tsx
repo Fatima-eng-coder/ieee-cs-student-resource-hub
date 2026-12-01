@@ -49,6 +49,7 @@ const emptyEvent = (): AdminEvent => ({
   isPublished: true,
   featured: false,
   imageLayout: 'poster',
+  entryFee: '',
   createdAt: '',
   updatedAt: '',
   formSource: 'none',
@@ -500,6 +501,7 @@ export default function AdminEventsPage() {
         coverImagePath: uploadedCover?.path ?? draft.coverImagePath,
         featured: Boolean(draft.featured),
         imageLayout: draft.imageLayout ?? 'poster',
+        entryFee: draft.entryFee ?? '',
         registrationOpen: draft.registrationOpen,
         capacity: draft.capacity,
         organizers: parseOrganizers(organizersText),
@@ -786,6 +788,14 @@ export default function AdminEventsPage() {
             </div>
             <AdminField label="Venue" required>
               <AdminInput value={draft.venue} onChange={(e) => setDraft({ ...draft, venue: e.target.value })} />
+            </AdminField>
+            <AdminField label="Entry fee" hint="Leave empty for a free event. Shown on the event page, e.g. Rs 400.">
+              <AdminInput
+                value={draft.entryFee ?? ''}
+                maxLength={40}
+                onChange={(e) => setDraft({ ...draft, entryFee: e.target.value })}
+                placeholder="Free"
+              />
             </AdminField>
             <AdminField label="Organizers" hint="Comma-separated names">
               <AdminInput

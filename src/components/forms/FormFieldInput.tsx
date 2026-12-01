@@ -171,7 +171,16 @@ export default function FormFieldInput({
       return (
         <input
           id={inputId}
-          type={field.type === 'short-text' ? 'text' : field.type}
+          /* A Number question with a format that is not a plain number (a CNIC with its dashes, a
+             +92 phone number) is a text box: type="number" would hand back "" for the dashed
+             value the format's own example asks for, and the answer would vanish on submit.
+             inputMode still brings up the numeric keypad. */
+          type={
+            field.type === 'short-text' ||
+            (field.type === 'number' && field.format && !['none', 'integer', 'decimal'].includes(field.format))
+              ? 'text'
+              : field.type
+          }
           value={(value as string) ?? ''}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}

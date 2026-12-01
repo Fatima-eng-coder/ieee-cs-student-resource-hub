@@ -71,6 +71,8 @@ export interface EventItem {
   outcome?: EventOutcome;
   /** Optional custom registration form (built in the Forms module). */
   registrationFormId?: string;
+  /** What it costs to attend, as written by the admin ("Rs 400"). Empty means free. */
+  entryFee?: string;
 }
 
 export interface Paper {
@@ -349,6 +351,10 @@ export interface FormDef {
   issueTickets?: boolean;
   /** The template used when tickets are emailed from the portal. */
   ticketTemplateId?: string | null;
+  /** A poster or cover shown at the top of the form, in the event-images bucket under forms/. */
+  coverImageUrl?: string | null;
+  /** Its storage path, so a replaced or removed cover can be deleted. */
+  coverImagePath?: string | null;
 }
 
 /** What the public form gets back after a successful submission. */

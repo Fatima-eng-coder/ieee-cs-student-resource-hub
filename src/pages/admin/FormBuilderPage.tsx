@@ -20,6 +20,7 @@ import { fieldTypeMeta, fieldTypeOrder } from '@/components/forms/fieldTypes';
 import AdminTopbar from '@/components/admin/AdminTopbar';
 import RegistrationCard, { type RegistrationSettings } from '@/components/admin/forms/RegistrationCard';
 import FieldRoleSelect from '@/components/admin/forms/FieldRoleSelect';
+import FormCoverField from '@/components/admin/forms/FormCoverField';
 import {
   PERSON_ROLE_LABEL,
   assignRole,
@@ -108,6 +109,14 @@ export default function FormBuilderPage() {
   // admin has since typed their way out of.
   const [savedLimit, setSavedLimit] = useState('');
   const [registration, setRegistration] = useState<RegistrationSettings>(noRegistration);
+  // The poster: what this draft holds (address and storage path), and a newly picked file that
+  // replaces it on save. savedCover* is the poster as loaded, so a save can tell whether the
+  // poster changed at all, and delete the stored file it replaced or removed.
+  const [coverUrl, setCoverUrl] = useState('');
+  const [coverPath, setCoverPath] = useState<string | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [savedCoverUrl, setSavedCoverUrl] = useState('');
+  const [savedCoverPath, setSavedCoverPath] = useState<string | null>(null);
   // Where a role was taken from the last time one moved, so the question it landed on can say so.
   // The summary card names every role's question too, but it sits far above a long form.
   const [roleMove, setRoleMove] = useState<{ fieldId: string; role: PersonRole; from: string } | null>(null);
@@ -137,6 +146,10 @@ export default function FormBuilderPage() {
             issueTickets: Boolean(f.issueTickets),
             ticketTemplateId: f.ticketTemplateId ?? '',
           });
+          setCoverUrl(f.coverImageUrl ?? '');
+          setCoverPath(f.coverImagePath ?? null);
+          setSavedCoverUrl(f.coverImageUrl ?? '');
+          setSavedCoverPath(f.coverImagePath ?? null);
 
           // Seats describe the form as saved, not as it is being retyped above, so they are
           // read once here. A failure costs the readout only.
@@ -351,6 +364,34 @@ export default function FormBuilderPage() {
 
     setBusy(true);
     try {
+      // A newly picked poster goes up first, because the form row stores its address.
+      let nextCoverUrl = coverUrl;
+      let nextCoverPath = coverUrl ? coverPath : null;
+      if (coverFile) {
+        const uploaded = await formsService.uploadCover(coverFile, editing ? id! : makeId('new'));
+        nextCoverUrl = uploaded.url;
+        nextCoverPath = uploaded.path;
+        // Never deleted if the save below fails: a save can commit the form row (cover included)
+        // and then fail on its questions, so a failed save does not prove the row is not already
+        // pointing at this file, and deleting it would leave that form showing a broken poster.
+        //
+        // When editing, the upload is adopted into the draft so a retry -- which rewrites the
+        // same row -- reuses it instead of uploading a second copy. When creating it is not: a
+        // retry inserts a NEW row, and two forms sharing one file means deleting either one
+        // deletes the other's poster. So the picked file stays picked and a retry uploads its own.
+        if (editing) {
+          setCoverFile(null);
+          setCoverUrl(uploaded.url);
+          setCoverPath(uploaded.path);
+        }
+      }
+      const cover = { coverImageUrl: nextCoverUrl || null, coverImagePath: nextCoverUrl ? nextCoverPath : null };
+      // Only a poster that changed is written. Writing back the one loaded when this builder
+      // opened would undo a poster someone else has replaced since -- and point the form at the
+      // file their save deleted.
+      const coverChanged =
+        !editing || (cover.coverImageUrl ?? '') !== savedCoverUrl || cover.coverImagePath !== savedCoverPath;
+
       // strip empty options; roles are re-checked so the table never holds two questions
       // claiming the same one, or a role a question's type cannot carry
       const clean = normaliseRoles(
@@ -383,9 +424,21 @@ export default function FormBuilderPage() {
         ticketTemplateId: registration.ticketTemplateId || null,
       };
       if (editing) {
-        await formsService.update(id!, { title, description, pages: clean, ...availability, ...registrationSettings });
+        await formsService.update(id!, {
+          title,
+          description,
+          pages: clean,
+          ...availability,
+          ...registrationSettings,
+          ...(coverChanged ? cover : {}),
+        });
       } else {
-        await formsService.create({ title, description, pages: clean, ...availability, ...registrationSettings });
+        await formsService.create({ title, description, pages: clean, ...availability, ...registrationSettings, ...cover });
+      }
+      // The form no longer points at its old poster (replaced or removed), so the file goes too.
+      // Best effort: a leftover file costs storage, not correctness.
+      if (coverChanged && savedCoverPath && savedCoverPath !== cover.coverImagePath) {
+        await formsService.removeCover(savedCoverPath).catch(() => undefined);
       }
       navigate('/portal/forms');
     } catch (e) {
@@ -448,6 +501,19 @@ export default function FormBuilderPage() {
             className="mt-2 w-full resize-y border-none bg-transparent text-sm text-slate-600 outline-none placeholder:text-slate-300"
           />
         </div>
+
+        {/* poster */}
+        <FormCoverField
+          imageUrl={coverUrl}
+          selectedFile={coverFile}
+          disabled={busy}
+          onFileChange={setCoverFile}
+          onRemove={() => {
+            setCoverFile(null);
+            setCoverUrl('');
+            setCoverPath(null);
+          }}
+        />
 
         {/* availability */}
         <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

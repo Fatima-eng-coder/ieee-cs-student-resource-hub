@@ -207,7 +207,11 @@ export default function EventDetailPage() {
                     <p className="font-display text-lg font-bold text-slate-900">
                       {event.registrationOpen ? 'Registration open' : 'Registration closed'}
                     </p>
-                    <p className="text-xs text-slate-500">Free · open to all students</p>
+                    {/* The fee the admin set, or free when there is none. This line used to say
+                        "Free" for every event, paid ones included. */}
+                    <p className="text-xs text-slate-500">
+                      {event.entryFee ? `Entry fee: ${event.entryFee}` : 'Free · open to all students'}
+                    </p>
                   </div>
                 </div>
 

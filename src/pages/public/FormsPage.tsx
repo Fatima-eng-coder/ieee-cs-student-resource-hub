@@ -64,9 +64,19 @@ export default function FormsPage() {
                   data-cursor="link"
                   className="group flex items-center gap-5 rounded-3xl border border-black/5 bg-white p-6 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-ieee-orange/30 hover:shadow-lg"
                 >
-                  <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-ieee-orange/10 text-ieee-orange">
-                    <ClipboardList className="h-7 w-7" strokeWidth={1.5} />
-                  </span>
+                  {form.coverImageUrl ? (
+                    <img
+                      src={form.coverImageUrl}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      className="h-24 w-[4.5rem] shrink-0 rounded-xl bg-ieee-ink object-cover shadow-sm"
+                    />
+                  ) : (
+                    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-ieee-orange/10 text-ieee-orange">
+                      <ClipboardList className="h-7 w-7" strokeWidth={1.5} />
+                    </span>
+                  )}
                   <div className="min-w-0 flex-1">
                     <h3 className="font-display text-lg font-bold text-slate-900">{form.title}</h3>
                     {form.description && <p className="mt-1 line-clamp-2 text-sm text-slate-600">{form.description}</p>}

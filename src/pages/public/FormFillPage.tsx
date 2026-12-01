@@ -127,6 +127,8 @@ export default function FormFillPage() {
   // would show a fillable form to someone who cannot submit, then yank it a moment later.
   const [seatsRead, setSeatsRead] = useState(false);
   const [page, setPage] = useState(0);
+  /** The poster's width / height once it has loaded; until then its box is held at 3:4. */
+  const [coverShape, setCoverShape] = useState<number | null>(null);
   const [answers, setAnswers] = useState<Record<string, FormAnswer>>({});
   /**
    * fieldId -> the sentence to show under that field.
@@ -558,6 +560,34 @@ export default function FormFillPage() {
           </div>
         ) : (
           <div className="rounded-3xl border border-black/5 bg-white p-6 shadow-[0_8px_30px_rgba(10,10,12,0.08)] sm:p-8">
+            {/* The poster, whole: object-contain on a dark mat, so a portrait poster keeps its QR
+                code and date instead of being cropped to a banner. Only on the first page --
+                past it the student is answering questions, and the poster would push them down. */}
+            {form.coverImageUrl && page === 0 && (
+              <a
+                href={form.coverImageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                // The box is sized before the picture arrives -- a 3:4 poster until the real
+                // shape is known -- so a slow phone does not shove the questions down by most of
+                // a screen while someone is already typing into them.
+                style={{ aspectRatio: coverShape ?? 3 / 4 }}
+                className="relative mb-6 block max-h-[78vh] w-full overflow-hidden rounded-2xl bg-ieee-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-ieee-orange"
+                aria-label={`Open the ${form.title} poster full size`}
+              >
+                <img
+                  src={form.coverImageUrl}
+                  alt={`${form.title} poster`}
+                  decoding="async"
+                  onLoad={(event) => {
+                    const { naturalWidth, naturalHeight } = event.currentTarget;
+                    if (naturalWidth > 0 && naturalHeight > 0) setCoverShape(naturalWidth / naturalHeight);
+                  }}
+                  className="absolute inset-0 h-full w-full object-contain"
+                />
+              </a>
+            )}
+
             {form.description && (
               <RichText
                 text={form.description}

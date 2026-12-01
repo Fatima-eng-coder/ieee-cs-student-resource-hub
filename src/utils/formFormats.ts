@@ -36,6 +36,7 @@ export type FormFieldFormat =
   | 'university-email'
   | 'registration-number'
   | 'phone-pk'
+  | 'cnic'
   | 'url';
 
 export const FORM_FIELD_FORMATS: FormFieldFormat[] = [
@@ -47,6 +48,7 @@ export const FORM_FIELD_FORMATS: FormFieldFormat[] = [
   'university-email',
   'registration-number',
   'phone-pk',
+  'cnic',
   'url',
 ];
 
@@ -87,6 +89,16 @@ const INTEGER = /^-?[0-9]+$/;
 const DECIMAL = /^-?[0-9]+(\.[0-9]+)?$/;
 
 const lower = (value: string) => value.trim().toLowerCase();
+
+/**
+ * The 13 digits of a CNIC (or B-form) number, or null. Spaces and dashes are dropped wherever
+ * they were typed, so "37405 1234567 1" and "3740512345671" are the same number; anything else
+ * -- a letter, a 12-digit slip -- is not a CNIC.
+ */
+const cnicDigits = (value: string): string | null => {
+  const digits = value.trim().replace(/[\s-]/g, '');
+  return /^[0-9]{13}$/.test(digits) ? digits : null;
+};
 
 export const FORMAT_SPECS: Record<FormFieldFormat, FormatSpec> = {
   none: {
@@ -164,6 +176,19 @@ export const FORMAT_SPECS: Record<FormFieldFormat, FormatSpec> = {
     normalise: (value) => normalisePakistaniMobile(value) ?? value.trim(),
   },
 
+  cnic: {
+    label: 'CNIC number',
+    help: '13 digits, with or without dashes — 37405-1234567-1. B-form numbers have the same shape.',
+    samplePlaceholder: 'e.g. 37405-1234567-1',
+    inputMode: 'numeric',
+    check: (value) => (cnicDigits(value) ? null : 'Enter your 13-digit CNIC number, like 37405-1234567-1.'),
+    // Stored the way it is printed on the card, so a sheet of these reads and de-duplicates as one.
+    normalise: (value) => {
+      const digits = cnicDigits(value);
+      return digits ? `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12)}` : value.trim();
+    },
+  },
+
   url: {
     label: 'Link',
     help: 'A full http:// or https:// address.',
@@ -199,6 +224,9 @@ export const POSTGRES_PATTERN: Record<FormFieldFormat, string | null> = {
   // Matches isPakistaniMobile's accepted variants, not its normalised output, because the
   // trigger sees whatever the client sent.
   'phone-pk': '^(\\+92|0092|92|0)?3[0-9]{9}$',
+  // Dashes optional: the browser sends the canonical 12345-1234567-1, and a scripted POST of the
+  // bare digits is still a real CNIC. Added by 20261201005000.
+  cnic: '^[0-9]{5}-?[0-9]{7}-?[0-9]$',
   url: '^https?://[^[:space:]]+$',
 };
 
